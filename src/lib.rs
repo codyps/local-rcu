@@ -79,7 +79,7 @@ mod ord {
     /// `Writer::try_sync_into()` with nothing new to track: the loads of the tracked reader
     /// epochs. (A call that scans collects from the epochs `SCAN_LOAD` loaded.)
     pub(crate) const COLLECT_LOAD: Ordering = weaken!("collect_load_relaxed", Acquire);
-    /// `Writer::track_holders()`: the load of what a reader holds.
+    /// `Writer::scan()`: the load of what a reader holds.
     pub(crate) const HELD_LOAD: Ordering = weaken!("held_load_relaxed", Acquire);
 
     /// `Reader::enter()`: the load of the value pointer.
@@ -213,7 +213,7 @@ struct ReaderState {
     ///
     /// Rules for the reader: non-null only while in a read section, only ever the pointer
     /// loaded in that section, and cleared before the section is left. See
-    /// `Writer::track_holders()` for why the writer can rely on it.
+    /// `Writer::scan()` for why the writer can rely on it.
     ///
     /// (`()` rather than `T`: the writer only compares it.)
     held: atomic::AtomicPtr<()>,
@@ -422,6 +422,10 @@ struct WriterState<T> {
     /// may hand the `Vec` itself to a new batch (see `Writer::track_retired()`).
     in_section: Vec<TrackedReader>,
 
+    /// Scratch space for `Writer::scan()`, filled only when the slot has `CachedReader`s: the
+    /// `ReaderState::held` of each reader in `in_section`, in the same order (stale otherwise).
+    in_section_held: Vec<*mut ()>,
+
     /// Scratch space for `Writer::scan_collect_track()`, by slab index: the epoch the scan saw
     /// for each reader in `in_section`, and 0 everywhere else (0 has no `READER_FLAG`, so it
     /// is never a tracked epoch). Only the entries of `in_section` are ever set, and they are
@@ -544,6 +548,7 @@ impl<T> Writer<T> {
                 val_pool: Vec::new(),
                 holders: Vec::new(),
                 in_section: Vec::new(),
+                in_section_held: Vec::new(),
                 scanned_epoch: Vec::new(),
                 pool: Vec::new(),
                 saw_dead: false,
@@ -691,7 +696,7 @@ impl<T> Writer<T> {
     /// Requires `epochs` to be locked, and `unscanned` not to be empty (or the fence and the
     /// scan are for nothing).
     fn scan_collect_track(&self, readers: &Readers, out: &mut Vec<Box<T>>) {
-        self.scan(&readers.slab);
+        self.scan(readers);
         let WriterState {
             prevs,
             pool,
@@ -905,44 +910,12 @@ impl<T> Writer<T> {
     /// Out of line: a slot with only plain readers never gets here.
     #[cold]
     #[inline(never)]
-    fn track_holders(
-        state: &mut WriterState<T>,
-        readers: &Readers,
-        remaining_readers: &mut Vec<TrackedReader>,
-    ) {
+    fn track_holders(state: &mut WriterState<T>, remaining_readers: &mut Vec<TrackedReader>) {
         // in a read section, and have said which single value they hold
         let mut holders = std::mem::take(&mut state.holders);
 
-        for &(idx, v) in &state.in_section {
-            // `v` is from the `Acquire` load in `scan()`, and the load of `held` below comes
-            // after it.
-            let reader = &readers.slab[idx];
-            // The reader is (or just was) in the read section with epoch `v`. Has it said
-            // which value that section holds?
-            //
-            // Whatever this load returns was stored during section `v` or a later one,
-            // never an earlier one: the reader clears `held` before it leaves a section,
-            // which is before the store of `v` that our `Acquire` load of the epoch
-            // synchronized with. So:
-            //
-            // - null: section `v` has not said (or the reader has since left it, or is
-            //   between sections). Assume it may hold anything, as for a plain reader.
-            // - `p`, stored in section `v`: that section holds `p` and, by the rules on
-            //   `ReaderState::held`, never anything else. It needs none of the other values.
-            // - `p`, stored in a later section: section `v` is over, so it needs nothing.
-            //   The later section started after our fence (we saw the reader in `v` after
-            //   it), so it is in the "Re-entry" case and cannot have loaded a value retired
-            //   before the fence: `p` is none of those, and the reader is not tracked.
-            //
-            // In the last two cases, tracking the reader for `p` alone (with epoch `v`) is
-            // exactly right, or (third case) more than is needed.
-            //
-            // `Acquire` matters in the third case. The values section `v` used can be
-            // freed straight away then, so its reads must happen-before this point, and
-            // the epoch load in `scan()` does not provide that: it saw the *entry* of `v`.
-            // Seeing a pointer stored in a later section does, as the reader left `v`
-            // before it stored it.
-            let held = reader.held.load(ord::HELD_LOAD);
+        // `held` as `scan()` loaded it, right after the epoch: see there for what it means
+        for (&(idx, v), &held) in state.in_section.iter().zip(&state.in_section_held) {
             if held.is_null() {
                 remaining_readers.push((idx, v));
             } else {
@@ -982,7 +955,7 @@ impl<T> Writer<T> {
     /// before the fence, and `collect_prevs()` which batches to free.
     ///
     /// Requires `epochs` to be locked.
-    fn scan(&self, slab: &slab::Slab<Epoch>) {
+    fn scan(&self, readers: &Readers) {
         // This fence (and its counterpart in `Reader::read()`) cannot be relaxed to `Acquire`
         // and/or `Release`: reader and writer form the store-buffering (SB) litmus pattern:
         //
@@ -1017,8 +990,15 @@ impl<T> Writer<T> {
 
         let state = self.state_mut();
         state.in_section.clear();
+        // Only a `CachedReader` ever sets `held` (and the count cannot change under us:
+        // creating one needs the lock we hold), so without any the scan does not look at it,
+        // and `in_section_held` is left as it is: nothing reads it then.
+        let with_held = readers.cached != 0;
+        if with_held {
+            state.in_section_held.clear();
+        }
         // `slab.iter()` goes by slab index, so `in_section` is sorted by it
-        for (idx, reader) in slab.iter() {
+        for (idx, reader) in readers.slab.iter() {
             // This must be `Acquire`, not `Relaxed`. A reader that `track_retired()` does *not*
             // track (idle, or dead) can have the values freed straight away, and so can a
             // batch whose tracked reader `collect_prevs()` sees in a later epoch: the reader's
@@ -1032,6 +1012,42 @@ impl<T> Writer<T> {
                 state.saw_dead = true;
             } else if v & READER_FLAG != 0 {
                 state.in_section.push((idx, v));
+                if with_held {
+                    // Loaded here, right after the epoch, rather than in a later pass over
+                    // `in_section`: the reader's cache line has just come over for the epoch,
+                    // and a second visit would most likely have to take it back from the
+                    // reader again, slowing the reader as much as the writer.
+                    //
+                    // The reader is (or just was) in the read section with epoch `v`. Has it
+                    // said which value that section holds?
+                    //
+                    // Whatever this load returns was stored during section `v` or a later one,
+                    // never an earlier one: the reader clears `held` before it leaves a
+                    // section, which is before the store of `v` that our `Acquire` load of the
+                    // epoch synchronized with. So:
+                    //
+                    // - null: section `v` has not said (or the reader has since left it, or
+                    //   is between sections). Assume it may hold anything, as for a plain
+                    //   reader.
+                    // - `p`, stored in section `v`: that section holds `p` and, by the rules
+                    //   on `ReaderState::held`, never anything else. It needs none of the
+                    //   other values.
+                    // - `p`, stored in a later section: section `v` is over, so it needs
+                    //   nothing. The later section started after our fence (we saw the reader
+                    //   in `v` after it), so it is in the "Re-entry" case and cannot have
+                    //   loaded a value retired before the fence: `p` is none of those, and
+                    //   the reader is not tracked.
+                    //
+                    // In the last two cases, tracking the reader for `p` alone (with epoch
+                    // `v`) is exactly right, or (third case) more than is needed.
+                    //
+                    // `Acquire` matters in the third case. The values section `v` used can be
+                    // freed straight away then, so its reads must happen-before this point,
+                    // and the epoch load above does not provide that: it saw the *entry* of
+                    // `v`. Seeing a pointer stored in a later section does, as the reader left
+                    // `v` before it stored it.
+                    state.in_section_held.push(reader.held.load(ord::HELD_LOAD));
+                }
             }
         }
     }
@@ -1061,7 +1077,7 @@ impl<T> Writer<T> {
             std::mem::replace(&mut state.in_section, empty)
         } else {
             let mut remaining_readers = state.pool.pop().unwrap_or_default();
-            Self::track_holders(state, readers, &mut remaining_readers);
+            Self::track_holders(state, &mut remaining_readers);
             remaining_readers
         };
 
@@ -1214,7 +1230,7 @@ impl<T> Reader<T> {
     /// [`Reader::hold_nothing()`] before [`Reader::leave()`], and must have registered with
     /// [`Reader::count_cached()`]: the writer does not look for held values otherwise.
     fn hold_only(&self, val: *const T) {
-        // `Release` pairs with the writer's `Acquire` load in `Writer::track_holders()`: a
+        // `Release` pairs with the writer's `Acquire` load in `Writer::scan()`: a
         // writer that sees this pointer also sees that it was stored in this section.
         self.epoch
             .held
@@ -1223,7 +1239,7 @@ impl<T> Reader<T> {
 
     /// Take back [`Reader::hold_only()`]. Has to happen before the read section is left: a
     /// writer that sees a later epoch must not find what an earlier section held (see
-    /// `Writer::track_holders()`).
+    /// `Writer::scan()`).
     fn hold_nothing(&self) {
         // The `no_hold_nothing` mutant build leaves this store out right here, to check that
         // a test notices. (What mutants are for: see the docs of `ord`, and mutants.sh.)
