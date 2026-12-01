@@ -21,6 +21,15 @@
 //!   a configuration is only measured when every thread gets a CPU of its own, and on shared
 //!   runners only large changes mean anything.
 //!
+//! Loop alignment: CI builds this with `RUSTFLAGS="-C llvm-args=-align-loops=64"`, and local runs
+//! should too, to compare with it. Without that, a loop starts at any 16-byte boundary, and
+//! where it lands can decide its speed: the loop of a `CachedReader` read is 35 bytes, and on
+//! AMD Zen 4 it takes about 2.5 cycles an iteration when it fits in one 64-byte block and 3.5
+//! when it runs into the next (the x86 CI runners show the same two speeds): 40% on the
+//! `cached` rows, from nothing but where the linker put the function. Aligned, every loop fits as well as it can,
+//! in every build. (The padding before a loop that is entered by falling through is executed,
+//! which adds a few instructions to some `instructions` rows.)
+//!
 //! Environment: `BENCH_PASSES` (default 3), `BENCH_MS` (measured time per pass, default 400),
 //! `BENCH_MAX_READERS` (default: what the CPU count allows), `BENCH_NO_VALGRIND` (skip the
 //! `instructions` rows).
