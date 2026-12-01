@@ -349,3 +349,32 @@ fn reader_drop_orders_reads_before_collection() {
         t.join().unwrap();
     }
 }
+
+/// A value waits only for the readers tracked for it. Once they have left their read sections
+/// it comes back at the next write, even if a different reader is in a read section by then:
+/// what the writer remembers of one scan must not leak into the next.
+#[test]
+fn value_returns_while_another_reader_is_in_a_section() {
+    let (mut w, mut a) = local_rcu::slot(0usize);
+    let mut b = a.clone();
+
+    let ga = a.read();
+    assert_eq!(*ga, 0);
+    // `a` is in a read section through both writes: 0 and 1 wait for it
+    assert!(w.write(Box::new(1)).is_empty());
+    assert!(w.write(Box::new(2)).is_empty());
+    drop(ga);
+
+    // only `b` is in a read section now, and it was tracked for neither value
+    let gb = b.read();
+    assert_eq!(*gb, 2);
+    let mut old: Vec<usize> = w.write(Box::new(3)).into_iter().map(|v| *v).collect();
+    old.sort_unstable();
+    assert_eq!(old, [0, 1]);
+    drop(gb);
+
+    // nobody is in a read section: 2 comes back, and so does the value this write replaces
+    let mut old: Vec<usize> = w.write(Box::new(4)).into_iter().map(|v| *v).collect();
+    old.sort_unstable();
+    assert_eq!(old, [2, 3]);
+}
