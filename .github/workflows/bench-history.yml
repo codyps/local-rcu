@@ -74,6 +74,10 @@ jobs:
           sudo apt-get install -y valgrind
 
       - name: Run benchmarks
+        env:
+          # every loop at the start of a 64-byte block, as in bench_ab.sh: see
+          # "Loop alignment" in benches/isolated.rs
+          RUSTFLAGS: -C llvm-args=-align-loops=64
         run: |
           # more passes than the default: this is the only run of this commit
           BENCH_PASSES=5 cargo bench --bench isolated | tee isolated.txt

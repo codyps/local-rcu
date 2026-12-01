@@ -14,10 +14,21 @@
 //!   scenarios. Exact.
 //! - `memory`, `held back`: bytes a slot and its readers take, and the old values an idle
 //!   pinned `CachedReader` keeps from being collected. Exact.
-//! - `ns per read`, `ns per write`: wall time with real reader and writer threads all going
-//!   flat out, for `R` readers. Best of `BENCH_PASSES` passes. These depend on the machine and
-//!   on what else runs on it: a configuration is only measured when every thread gets a CPU
-//!   of its own, and on shared runners only large changes mean anything.
+//! - `ns per read`, `ns per write`: wall time with real reader and writer threads, for `R`
+//!   readers. Best of `BENCH_PASSES` passes. The readers go flat out, and so does the writer
+//!   in the `ns per write` rows; in the `ns per read` rows that have a writer, it writes at a
+//!   fixed rate (see `WRITE_PACE`). These depend on the machine and on what else runs on it:
+//!   a configuration is only measured when every thread gets a CPU of its own, and on shared
+//!   runners only large changes mean anything.
+//!
+//! Loop alignment: CI builds this with `RUSTFLAGS="-C llvm-args=-align-loops=64"`, and local runs
+//! should too, to compare with it. Without that, a loop starts at any 16-byte boundary, and
+//! where it lands can decide its speed: the loop of a `CachedReader` read is 35 bytes, and on
+//! AMD Zen 4 it takes about 2.5 cycles an iteration when it fits in one 64-byte block and 3.5
+//! when it runs into the next (the x86 CI runners show the same two speeds): 40% on the
+//! `cached` rows, from nothing but where the linker put the function. Aligned, every loop fits as well as it can,
+//! in every build. (The padding before a loop that is entered by falling through is executed,
+//! which adds a few instructions to some `instructions` rows.)
 //!
 //! Environment: `BENCH_PASSES` (default 3), `BENCH_MS` (measured time per pass, default 400),
 //! `BENCH_MAX_READERS` (default: what the CPU count allows), `BENCH_NO_VALGRIND` (skip the
@@ -538,8 +549,50 @@ struct Job {
     kind: ReaderKind,
     readers: usize,
     writer: Option<WriteMode>,
+    /// One write per this much time, rather than flat out (see `WRITE_PACE`).
+    pace: Option<Duration>,
     read_row: Option<String>,
     write_row: Option<String>,
+}
+
+/// How often the writer writes in the jobs that time the readers.
+///
+/// A writer going flat out makes the read rows mostly a measure of the writer's speed: each
+/// write costs a reader far more than a read does (a `CachedReader` loads the value again,
+/// and every reader has to get the line with the value pointer back), so a faster writer
+/// leaves fewer cheap reads between two writes, and the time per read goes up although no
+/// read got slower. At a fixed rate, the read rows compare what writes cost the readers.
+/// Slower than any write in these jobs takes on the CI runners (about 300 ns at worst), so
+/// that both sides of a comparison keep up with it.
+const WRITE_PACE: Duration = Duration::from_nanos(1000);
+
+/// Spaces the writer's operations `pace` apart, or does nothing without one.
+struct Pacer {
+    pace: Option<Duration>,
+    next: Option<Instant>,
+}
+
+impl Pacer {
+    fn new(pace: Option<Duration>) -> Self {
+        Pacer { pace, next: None }
+    }
+
+    /// Wait (spinning: a sleep is far too coarse) until one `pace` after the last time this
+    /// returned. A writer that fell behind (preempted, say) starts over from now rather than
+    /// catching up with a burst of writes.
+    fn wait(&mut self) {
+        let Some(pace) = self.pace else { return };
+        let now = Instant::now();
+        let next = self.next.map_or(now, |n| n + pace);
+        if next <= now {
+            self.next = Some(now);
+            return;
+        }
+        while Instant::now() < next {
+            std::hint::spin_loop();
+        }
+        self.next = Some(next);
+    }
 }
 
 /// One pass: `(ns per read, ns per write)`, each `NAN` when there was nothing of the kind.
@@ -574,6 +627,7 @@ fn threaded_pass(job: &Job, measure: Duration) -> (f64, f64) {
         None => (Some(w), None),
         Some(mode) => {
             let phase = phase.clone();
+            let mut pacer = Pacer::new(job.pace);
             let t = thread::spawn(move || {
                 let mut i = 0u64;
                 let mut old: Vec<Box<Val>> = Vec::new();
@@ -581,16 +635,19 @@ fn threaded_pass(job: &Job, measure: Duration) -> (f64, f64) {
                     WriteMode::Write => timed(&phase, 32, || {
                         i += 1;
                         drop(w.write(Box::new(val(i))));
+                        pacer.wait();
                     }),
                     WriteMode::Into => timed(&phase, 32, || {
                         i += 1;
                         w.write_sync_into(Box::new(val(i)), &mut old);
                         old.clear();
+                        pacer.wait();
                     }),
                     WriteMode::Reuse => timed(&phase, 32, || {
                         i += 1;
                         let v = reuse(&mut old, i);
                         w.write_sync_into(v, &mut old);
+                        pacer.wait();
                     }),
                     WriteMode::Batched => timed(&phase, 32, || {
                         i += 1;
@@ -598,6 +655,7 @@ fn threaded_pass(job: &Job, measure: Duration) -> (f64, f64) {
                         if i % BATCH == BATCH - 1 {
                             drop(w.try_sync());
                         }
+                        pacer.wait();
                     }),
                 }
             });
@@ -641,6 +699,7 @@ fn threaded(out: &Out, passes: u64, measure: Duration) {
             kind: ReaderKind::Plain,
             readers: 0,
             writer: Some(mode),
+            pace: None,
             read_row: None,
             write_row: Some(format!("ns per write/{}, no readers", mode.name())),
         });
@@ -651,6 +710,7 @@ fn threaded(out: &Out, passes: u64, measure: Duration) {
                 kind,
                 readers,
                 writer: None,
+                pace: None,
                 read_row: Some(format!(
                     "ns per read/R={readers} {}, no writer",
                     kind.name()
@@ -669,23 +729,35 @@ fn threaded(out: &Out, passes: u64, measure: Duration) {
             (ReaderKind::Plain, WriteMode::Reuse, false),
             (ReaderKind::Plain, WriteMode::Batched, true),
         ] {
+            // the writer flat out, for how fast it writes with these readers
             jobs.push(Job {
                 kind,
                 readers,
                 writer: Some(mode),
-                read_row: read_row.then(|| {
-                    format!(
-                        "ns per read/R={readers} {}, writer: {}",
-                        kind.name(),
-                        mode.name()
-                    )
-                }),
+                pace: None,
+                read_row: None,
                 write_row: Some(format!(
                     "ns per write/{}, R={readers} {} readers",
                     mode.name(),
                     kind.name()
                 )),
             });
+            // and at a fixed rate, for what its writes cost the readers (see `WRITE_PACE`)
+            if read_row {
+                jobs.push(Job {
+                    kind,
+                    readers,
+                    writer: Some(mode),
+                    pace: Some(WRITE_PACE),
+                    read_row: Some(format!(
+                        "ns per read/R={readers} {}, writer: {}, one per {} ns",
+                        kind.name(),
+                        mode.name(),
+                        WRITE_PACE.as_nanos()
+                    )),
+                    write_row: None,
+                });
+            }
         }
     }
 
@@ -697,6 +769,16 @@ fn threaded(out: &Out, passes: u64, measure: Duration) {
         let (mut read, mut write) = (f64::MAX, f64::MAX);
         for _ in 0..passes {
             let (r, w) = threaded_pass(job, measure);
+            if let Some(pace) = job.pace {
+                // a writer that cannot keep up writes less often, as when it went flat out
+                if w > pace.as_nanos() as f64 * 1.05 {
+                    eprintln!(
+                        "# warning: {}: the writer took {w:.0} ns per write, not {} ns",
+                        job.read_row.as_deref().unwrap_or("?"),
+                        pace.as_nanos()
+                    );
+                }
+            }
             read = read.min(r);
             write = write.min(w);
         }
