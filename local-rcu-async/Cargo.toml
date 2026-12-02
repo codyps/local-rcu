@@ -21,6 +21,7 @@ pollster = "0.4"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 arc-swap = "1"
 criterion = "0.8"
+postage = { version = "0.5.0", default-features = false }
 
 [[bench]]
 name = "vs_watch"

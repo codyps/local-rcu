@@ -3,6 +3,10 @@
 //!
 //! * `tokio::sync::watch`: the API this crate imitates. The value sits
 //!   behind a `RwLock`, and waiters are woken through a `Notify`.
+//! * `postage::watch`: another runtime-agnostic watch channel. The value
+//!   sits behind a `parking_lot::RwLock`. Its receiver is a stream of clones
+//!   of the value, so "wait for a change" here is `recv()`, which also
+//!   clones the value (a `u64` in this benchmark).
 //! * `arc-swap + event-listener`: the recipe this crate packages, but with
 //!   `arc_swap::ArcSwap` holding the value in place of `local-rcu`. It
 //!   separates what the value store costs from what the notification costs.
@@ -119,6 +123,44 @@ impl Watch for TokioWatch {
     }
     async fn changed(rx: &mut Self::Rx) {
         rx.changed().await.unwrap();
+    }
+}
+
+struct PostageWatch;
+
+impl PostageWatch {
+    /// A new `postage` receiver reports the current value as unseen; take
+    /// it, so the receiver starts out like those of the other channels.
+    fn seen(mut rx: postage::watch::Receiver<u64>) -> postage::watch::Receiver<u64> {
+        use postage::stream::Stream;
+        rx.try_recv().unwrap();
+        rx
+    }
+}
+
+impl Watch for PostageWatch {
+    const NAME: &'static str = "postage::watch";
+    type Tx = postage::watch::Sender<u64>;
+    type Rx = postage::watch::Receiver<u64>;
+
+    fn channel(init: u64) -> (Self::Tx, Self::Rx) {
+        let (tx, rx) = postage::watch::channel_with(init);
+        (tx, Self::seen(rx))
+    }
+    fn clone_rx(rx: &Self::Rx) -> Self::Rx {
+        Self::seen(rx.clone())
+    }
+    fn send(tx: &mut Self::Tx, val: u64) {
+        use postage::sink::Sink;
+        // (does not fail: every benchmark keeps a receiver alive)
+        tx.try_send(val).unwrap();
+    }
+    fn borrow(rx: &mut Self::Rx) -> u64 {
+        *rx.borrow()
+    }
+    async fn changed(rx: &mut Self::Rx) {
+        use postage::stream::Stream;
+        rx.recv().await.unwrap();
     }
 }
 
@@ -322,6 +364,7 @@ criterion_group!(
     bench_all::<LocalRcuAsync>,
     bench_all::<LocalRcuAsyncSendBox>,
     bench_all::<TokioWatch>,
+    bench_all::<PostageWatch>,
     bench_all::<ArcSwapEvent>,
 );
 criterion_main!(benches);

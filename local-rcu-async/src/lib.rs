@@ -65,7 +65,7 @@
 //!   "exactly one new value".
 //!
 //! `benches/vs_watch.rs` measures this crate against `tokio::sync::watch`
-//! (run it with `cargo bench -p local-rcu-async`).
+//! and `postage::watch` (run it with `cargo bench -p local-rcu-async`).
 //!
 //! [`local-rcu`]: https://crates.io/crates/local-rcu
 //! [`event-listener`]: https://crates.io/crates/event-listener
