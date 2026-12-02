@@ -120,10 +120,48 @@ fn send_without_receivers_is_kept() {
 }
 
 #[test]
-fn send_box_returns_old_values() {
+fn send_box_into_returns_old_values() {
     let (mut tx, mut rx) = channel(1);
-    assert_eq!(tx.send_box(Box::new(2)), [Box::new(1)]);
+    let mut old = Vec::new();
+    tx.send_box_into(Box::new(2), &mut old);
+    assert_eq!(old, [Box::new(1)]);
     assert_eq!(*rx.borrow(), 2);
+    tx.send_box_into(Box::new(3), &mut old);
+    assert_eq!(old, [Box::new(1), Box::new(2)]);
+    assert_eq!(block_on(rx.changed()), Ok(()));
+}
+
+/// `send()` keeps one old value for its allocation, and no more than that.
+#[test]
+fn send_keeps_at_most_one_old_value() {
+    use std::sync::Arc;
+
+    let vals: Vec<Arc<()>> = (0..6).map(|_| Arc::new(())).collect();
+    let alive = |vals: &[Arc<()>]| vals.iter().filter(|v| Arc::strong_count(v) > 1).count();
+
+    let (mut tx, mut rx) = channel(vals[0].clone());
+    for (i, v) in vals.iter().enumerate().skip(1) {
+        tx.send(v.clone());
+        // the latest value is the one receivers read
+        assert!(Arc::ptr_eq(&rx.borrow(), v));
+        // the current value, and one old one
+        assert_eq!(alive(&vals), 2, "after send {i}");
+    }
+
+    // a receiver borrowing across sends holds its value back, and when it
+    // lets go the sender still only keeps one
+    let mut held = rx.clone();
+    let guard = held.borrow();
+    for v in &vals[..3] {
+        tx.send(v.clone());
+    }
+    drop(guard);
+    tx.send(vals[3].clone());
+    tx.send(vals[4].clone());
+    assert_eq!(alive(&vals), 2);
+
+    drop((tx, rx, held));
+    assert_eq!(alive(&vals), 0);
 }
 
 #[test]

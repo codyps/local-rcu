@@ -11,9 +11,9 @@
 //!   `arc_swap::ArcSwap` holding the value in place of `local-rcu`. It
 //!   separates what the value store costs from what the notification costs.
 //!
-//! `local-rcu-async (send_box)` is this crate with the sender reusing the
-//! allocations of old values (see `Sender::send_box()`) instead of
-//! allocating for every value sent.
+//! `local-rcu-async (send_box_into)` is this crate with the caller managing
+//! the allocations of old values itself (see `Sender::send_box_into()`).
+//! `Sender::send()` reuses them as well, so the two should be close.
 //!
 //! Run with `cargo bench -p local-rcu-async`.
 
@@ -67,12 +67,12 @@ impl Watch for LocalRcuAsync {
     }
 }
 
-/// `local-rcu-async`, reusing the allocations of the values no receiver is
-/// reading anymore.
+/// `local-rcu-async`, with the caller reusing the allocations of the values
+/// no receiver is reading anymore.
 struct LocalRcuAsyncSendBox;
 
 impl Watch for LocalRcuAsyncSendBox {
-    const NAME: &'static str = "local-rcu-async (send_box)";
+    const NAME: &'static str = "local-rcu-async (send_box_into)";
     type Tx = (local_rcu_async::Sender<u64>, Vec<Box<u64>>);
     type Rx = local_rcu_async::Receiver<u64>;
 
@@ -91,7 +91,7 @@ impl Watch for LocalRcuAsyncSendBox {
             }
             None => Box::new(val),
         };
-        spare.extend(tx.send_box(b));
+        tx.send_box_into(b, spare);
     }
     fn borrow(rx: &mut Self::Rx) -> u64 {
         *rx.borrow()

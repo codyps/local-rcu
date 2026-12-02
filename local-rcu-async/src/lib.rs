@@ -133,6 +133,7 @@ pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
         Sender {
             writer,
             shared: shared.clone(),
+            spare: Vec::new(),
         },
         Receiver {
             reader,
@@ -149,28 +150,61 @@ pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
 pub struct Sender<T> {
     writer: Writer<T>,
     shared: Arc<Shared>,
+    /// Old values that no receiver is reading anymore, kept by
+    /// [`Sender::send()`] for their allocations. Between calls it holds at
+    /// most [`SPARE_VALUES`] of them.
+    spare: Vec<Box<T>>,
 }
+
+/// How many old values [`Sender::send()`] keeps to reuse their allocations.
+const SPARE_VALUES: usize = 1;
 
 impl<T> Sender<T> {
     /// Publish `val` and wake every receiver waiting in
     /// [`Receiver::changed()`].
     ///
     /// Never blocks and never waits for receivers.
+    ///
+    /// # When old values are dropped
+    ///
+    /// A value that was replaced is dropped once no receiver is borrowing
+    /// it, by a later `send()` (or when the sender is dropped). The sender
+    /// also keeps one such value around to store the next value in its
+    /// allocation, and that one is dropped by the `send()` after. Use
+    /// [`send_box_into()`](Sender::send_box_into) to get old values back as
+    /// soon as they are free.
     pub fn send(&mut self, val: T) {
-        self.send_box(Box::new(val));
+        let val = match self.spare.pop() {
+            Some(mut spare) => {
+                // (drops the old value)
+                *spare = val;
+                spare
+            }
+            None => Box::new(val),
+        };
+        self.writer.write_sync_into(val, &mut self.spare);
+        // readers can release many values at once: don't hold on to them
+        self.spare.truncate(SPARE_VALUES);
+        self.notify();
     }
 
-    /// Like [`send()`](Sender::send), but takes an already boxed value and
-    /// returns the old values that no receiver is reading anymore, so their
-    /// allocations can be reused.
+    /// Like [`send()`](Sender::send), but takes an already boxed value, and
+    /// appends the old values that no receiver is reading anymore to `old`,
+    /// so the caller can reuse their allocations (or drop them right away).
     ///
-    /// See [`local_rcu::Writer::write()`].
-    pub fn send_box(&mut self, val: Box<T>) -> Vec<Box<T>> {
-        let old = self.writer.write(val);
-        // after the write: everyone woken up reads `val` (or a newer value)
+    /// Does not allocate, unless `old` has to grow. See
+    /// [`local_rcu::Writer::write_sync_into()`].
+    pub fn send_box_into(&mut self, val: Box<T>, old: &mut Vec<Box<T>>) {
+        self.writer.write_sync_into(val, old);
+        self.notify();
+    }
+
+    /// Tell the receivers that a value was published.
+    fn notify(&self) {
+        // after the write: everyone woken up reads the new value (or a
+        // newer one)
         self.shared.state.fetch_add(VERSION_STEP, Ordering::SeqCst);
         self.shared.changed.notify(usize::MAX);
-        old
     }
 
     /// Read the latest value sent.
