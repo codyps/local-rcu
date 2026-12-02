@@ -185,7 +185,8 @@ jobs:
       # covers the `cfg(loom)` code, which the run above does not build
       - name: Run loom tests
         env:
-          RUSTFLAGS: --cfg loom
+          # as in loom.sh (but for `-D warnings`)
+          RUSTFLAGS: --cfg loom --cfg local_rcu_loom_consume
           # as in the loom job
           LOOM_WORKERS: 2
         run: cargo llvm-cov --no-report --release --test loom
