@@ -186,12 +186,19 @@ jobs:
       - name: Run loom tests
         env:
           RUSTFLAGS: --cfg loom
+          # as in the loom job
+          LOOM_WORKERS: 2
         run: cargo llvm-cov --no-report --release --test loom
-      # `report` takes no `--workspace`, and by itself reports on the root package only
+      # `report` takes no `--workspace`, and by itself reports on the root package only:
+      # name every package of the workspace
       - name: Report
         run: |
+          packages=()
+          while read -r name; do
+            packages+=(-p "$name")
+          done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name')
           report() {
-            cargo llvm-cov report --release -p local-rcu -p local-rcu-left-right -p local-rcu-async "$@"
+            cargo llvm-cov report --release "${packages[@]}" "$@"
           }
           report --lcov --output-path lcov.info
           report --html
