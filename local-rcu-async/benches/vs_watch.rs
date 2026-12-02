@@ -335,10 +335,8 @@ fn bench_wake_waiters<W: Watch>(c: &mut Criterion) {
         let mut cx = Context::from_waker(Waker::noop());
         let mut i = 0u64;
         b.iter(|| {
-            let mut waiting: Vec<Pin<Box<_>>> = rxs
-                .iter_mut()
-                .map(|rx| Box::pin(W::changed(rx)))
-                .collect();
+            let mut waiting: Vec<Pin<Box<_>>> =
+                rxs.iter_mut().map(|rx| Box::pin(W::changed(rx))).collect();
             for w in &mut waiting {
                 assert!(w.as_mut().poll(&mut cx).is_pending());
             }
