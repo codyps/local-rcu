@@ -140,6 +140,212 @@ jobs:
           components: miri
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: ./mutants.sh
+  # Which lines of the two crates the tests run: the plain tests and the loom tests, merged
+  # into one report. Nothing here fails on a low number: it is there to be read.
+  #
+  # - the table goes to the job summary; the artifact has the same as html (line by line)
+  #   and as lcov
+  # - the report is sent to Codecov and Coveralls
+  # - on a pull request, one comment on it is kept up to date with what the PR changes: the
+  #   numbers against those of its base (from the artifact of the run of this workflow on
+  #   that commit of main), and the lines it adds that no test runs
+  coverage:
+    runs-on: ubuntu-latest
+    # the loom tests are several times slower when instrumented
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # to download the report of the base
+      actions: read
+    outputs:
+      section: ${{ steps.compare.outputs.section }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # a pull request is checked out as merged into its base: the first parent of
+          # that merge is the base, which the comparison needs
+          fetch-depth: 2
+          # code from the pull request runs in this job
+          persist-credentials: false
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master@2026-10-16
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-llvm-cov
+      # `--release` for both runs: the loom tests need it to finish in reasonable time, and
+      # one report can only be made from runs of one profile.
+      # `compile_fail` (trybuild) is skipped as in the with-cargo job; it runs no code of ours.
+      - name: Run tests
+        run: cargo llvm-cov --no-report --release --workspace -- --skip compile_fail
+      # covers the `cfg(loom)` code, which the run above does not build
+      - name: Run loom tests
+        env:
+          # as in loom.sh (but for `-D warnings`)
+          RUSTFLAGS: --cfg loom --cfg local_rcu_loom_consume
+          # as in the loom job
+          LOOM_WORKERS: 2
+        run: cargo llvm-cov --no-report --release --test loom
+      # `report` takes no `--workspace`, and by itself reports on the root package only:
+      # name every package of the workspace
+      - name: Report
+        run: |
+          packages=()
+          while read -r name; do
+            packages+=(-p "$name")
+          done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name')
+          report() {
+            cargo llvm-cov report --release "${packages[@]}" "$@"
+          }
+          report --lcov --output-path lcov.info
+          report --html
+          {
+            echo '## Coverage'
+            echo
+            echo '```'
+            report
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            target/llvm-cov/html
+      # Neither upload fails the job: the services being down, or not set up for this
+      # repository, says nothing about the change.
+      # Codecov: needs the CODECOV_TOKEN secret, except for pull requests from forks (which
+      # do not get secrets, and which Codecov accepts without one for a public repository).
+      - name: Send to Codecov
+        if: ${{ !cancelled() && hashFiles('lcov.info') != '' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: lcov.info
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+      # Coveralls: identifies the repository by the workflow token, no secret needed
+      - name: Send to Coveralls
+        if: ${{ !cancelled() && hashFiles('lcov.info') != '' }}
+        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
+        with:
+          file: lcov.info
+          format: lcov
+          fail-on-error: false
+
+      # The report of the base: main is measured by this job on every push, so it is
+      # downloaded rather than measured again (that would double the time of this job).
+      # If that run is not there (not finished, failed, artifact expired), the newest
+      # report of the base branch is used instead, and the comment says which commit.
+      - name: Fetch the report of the base
+        id: base
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          base=$(git rev-parse HEAD^1)
+          gh api "repos/$REPO/actions/artifacts?name=coverage&per_page=100" > "$RUNNER_TEMP/artifacts.json" \
+            || echo '{"artifacts":[]}' > "$RUNNER_TEMP/artifacts.json"
+          # only runs of this repository's base branch: not of pull requests
+          pick() {
+            jq -r --arg sha "$base" --arg ref "$BASE_REF" --argjson repo "$REPO_ID" "
+              [ .artifacts[]
+                | select(.expired | not)
+                | select(.workflow_run.head_repository_id == \$repo)
+                | select(.workflow_run.head_branch == \$ref)
+                | $1 ]
+              | sort_by(.created_at) | last
+              | if . then \"\(.id) \(.workflow_run.head_sha)\" else empty end
+            " "$RUNNER_TEMP/artifacts.json"
+          }
+          # shellcheck disable=SC2016  # $sha is a jq variable
+          found=$(pick 'select(.workflow_run.head_sha == $sha)')
+          if [ -z "$found" ]; then
+            found=$(pick .)
+          fi
+          if [ -n "$found" ]; then
+            read -r id sha <<<"$found"
+            if gh api "repos/$REPO/actions/artifacts/$id/zip" > "$RUNNER_TEMP/base.zip" \
+              && unzip -p "$RUNNER_TEMP/base.zip" lcov.info > "$RUNNER_TEMP/base.lcov"; then
+              echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            else
+              rm -f "$RUNNER_TEMP/base.lcov"
+            fi
+          fi
+      - name: Compare with the base
+        id: compare
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff -U0 HEAD^1 HEAD > "$RUNNER_TEMP/change.diff"
+          base_label="its base (${BASE_SHA:0:8})"
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "$(git rev-parse HEAD^1)" ]; then
+            base_label="${BASE_SHA:0:8} (the newest commit of the base branch with a report; the base itself has none)"
+          fi
+          python3 .github/scripts/coverage_compare.py \
+            --root "$PWD" --diff "$RUNNER_TEMP/change.diff" \
+            "$RUNNER_TEMP/base.lcov" lcov.info \
+            "$base_label" "this PR as merged (${HEAD_SHA:0:8})" \
+            > "$RUNNER_TEMP/section.md"
+          {
+            echo '## Coverage: what this PR changes'
+            echo
+            cat "$RUNNER_TEMP/section.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "section<<END_OF_COVERAGE_SECTION"
+            cat "$RUNNER_TEMP/section.md"
+            echo "END_OF_COVERAGE_SECTION"
+          } >> "$GITHUB_OUTPUT"
+
+  coverage-comment:
+    name: comment on the pull request
+    needs: coverage
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.coverage.outputs.section != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      # nothing is checked out here: this job has a token that can write
+      - name: Create or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SECTION: ${{ needs.coverage.outputs.section }}
+        run: |
+          marker='<!-- coverage-compare -->'
+          {
+            echo "$marker"
+            echo "## Coverage: what this PR changes"
+            echo
+            printf '%s\n\n' "$SECTION"
+            echo "[run]($RUN_URL) (its \`coverage\` artifact has the report line by line)"
+          } > body.md
+
+          # pull requests from forks get a read-only token: the job summary of the
+          # coverage job has the same content
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n 1) || id=
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@body.md > /dev/null \
+              || echo "::warning::could not update the coverage comment"
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@body.md > /dev/null \
+              || echo "::warning::could not post the coverage comment"
+          fi
   with-cargo:
     runs-on: ubuntu-latest
     timeout-minutes: 15
