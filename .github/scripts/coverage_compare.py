@@ -118,10 +118,14 @@ def main(argv):
     args = []
     it = iter(argv[1:])
     for a in it:
-        if a == "--root":
-            root = next(it)
-        elif a == "--diff":
-            diff = next(it)
+        if a in ("--root", "--diff"):
+            val = next(it, None)
+            if val is None:
+                sys.exit(__doc__)
+            if a == "--root":
+                root = val
+            else:
+                diff = val
         else:
             args.append(a)
     if len(args) not in (2, 4):
