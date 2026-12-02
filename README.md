@@ -70,7 +70,10 @@ to track the "alternate" value that you'll be updating.
 
 ### `tokio::sync::watch`
 
-Example: [`examples/watch.rs`](examples/watch.rs)
+Crate: [`local-rcu-async`](local-rcu-async) (`channel()`, `Sender::send()`,
+`Receiver::changed()`), which packages the steps below.
+
+Example of doing it by hand: [`examples/watch.rs`](examples/watch.rs)
 
 1. Pair an [`event-listener`](https://crates.io/crates/event-listener) with a `local_rcu::Writer`
 2. Have each reader listen for events on `event-listener` to know to do another read.

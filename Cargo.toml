@@ -1,5 +1,5 @@
 [workspace]
-members = ["local-rcu-left-right"]
+members = ["local-rcu-left-right", "local-rcu-async"]
 resolver = "2"
 
 [package]

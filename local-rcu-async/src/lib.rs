@@ -1,0 +1,362 @@
+//! Async change notification for [`local-rcu`], in the style of
+//! [`tokio::sync::watch`].
+//!
+//! [`local-rcu`] stores a value that is cheap to read and never blocks the
+//! writer, but has no way to wait for the value to change. This crate
+//! packages the recipe from the `local-rcu` README (and its
+//! `examples/watch.rs`): pair the slot with an [`event-listener`] event, and
+//! signal it after every write.
+//!
+//! * [`Sender::send()`] publishes a new value and wakes every waiting
+//!   [`Receiver`].
+//! * [`Receiver::changed()`] completes once a value the receiver has not
+//!   seen yet is published.
+//! * [`Receiver::borrow()`] / [`Receiver::borrow_and_update()`] read the
+//!   latest value (a wait-free `local-rcu` read).
+//!
+//! The crate is runtime-agnostic: it works on any executor (tokio, smol,
+//! `block_on`, ...).
+//!
+//! # Example
+//!
+//! ```
+//! # pollster::block_on(async {
+//! let (mut tx, mut rx) = local_rcu_async::channel("hello");
+//!
+//! let reader = std::thread::spawn(move || {
+//!     pollster::block_on(async move {
+//!         let mut seen = Vec::new();
+//!         // `changed()` fails once the sender is dropped and every value
+//!         // has been seen
+//!         while rx.changed().await.is_ok() {
+//!             seen.push(*rx.borrow_and_update());
+//!         }
+//!         seen
+//!     })
+//! });
+//!
+//! tx.send("world");
+//! drop(tx);
+//!
+//! // intermediate values may be skipped, the last one never is
+//! assert_eq!(reader.join().unwrap().last(), Some(&"world"));
+//! # });
+//! ```
+//!
+//! # Differences from [`tokio::sync::watch`]
+//!
+//! * Reads never block the sender and the sender never blocks reads: there
+//!   is no lock. A value a receiver is still borrowing is kept alive until
+//!   the borrow ends (see `local-rcu` for how old values are collected).
+//! * There is exactly one [`Sender`], and sending needs `&mut self`.
+//! * Reading needs `&mut self` on the [`Receiver`] (clone it to read from
+//!   several tasks).
+//! * [`Sender::send()`] cannot fail: the value is stored even if there are
+//!   no receivers, and a receiver created later by [`Sender::subscribe()`]
+//!   reads it.
+//! * There is no `send_modify()`: values are replaced, never modified in
+//!   place (readers may be looking at the current one).
+//! * [`Receiver::wait_for()`] returns `()` instead of a borrow of the
+//!   matching value.
+//! * A borrow may return a value *newer* than the one that
+//!   [`changed()`](Receiver::changed) reported; in that case the next
+//!   `changed()` completes immediately even though the value it reports was
+//!   already read. Treat a wake-up as "read the latest value again", not as
+//!   "exactly one new value".
+//!
+//! `benches/vs_watch.rs` measures this crate against `tokio::sync::watch`
+//! (run it with `cargo bench -p local-rcu-async`).
+//!
+//! [`local-rcu`]: https://crates.io/crates/local-rcu
+//! [`event-listener`]: https://crates.io/crates/event-listener
+//! [`tokio::sync::watch`]: https://docs.rs/tokio/latest/tokio/sync/watch/index.html
+
+#![warn(missing_docs)]
+
+use event_listener::Event;
+use local_rcu::{ReadGuard, Reader, Writer};
+use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// Set in [`Shared::state`] once the [`Sender`] is dropped.
+const CLOSED: usize = 1;
+/// Added to [`Shared::state`] for every value sent (the version is stored
+/// above the [`CLOSED`] bit).
+const VERSION_STEP: usize = 2;
+
+struct Shared {
+    /// `version << 1 | closed`
+    ///
+    /// The sender changes this *after* publishing a value and *before*
+    /// notifying `changed`, so a receiver that loads a version and then
+    /// reads the slot gets a value at least as new as that version.
+    ///
+    /// All accesses are `SeqCst`: a receiver registers a listener and then
+    /// loads the state, while the sender stores the state and then looks
+    /// for listeners. At least one of them has to see the other.
+    state: AtomicUsize,
+    /// Notified on every change to `state`.
+    changed: Event,
+}
+
+impl Shared {
+    fn load(&self) -> State {
+        State(self.state.load(Ordering::SeqCst))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct State(usize);
+
+impl State {
+    fn version(self) -> usize {
+        self.0 & !CLOSED
+    }
+
+    fn is_closed(self) -> bool {
+        self.0 & CLOSED != 0
+    }
+}
+
+/// Create a channel holding `init`.
+///
+/// The returned [`Receiver`] considers `init` seen: its first
+/// [`changed()`](Receiver::changed) waits for a [`Sender::send()`].
+pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
+    let (writer, reader) = local_rcu::slot(init);
+    let shared = Arc::new(Shared {
+        state: AtomicUsize::new(0),
+        changed: Event::new(),
+    });
+    (
+        Sender {
+            writer,
+            shared: shared.clone(),
+        },
+        Receiver {
+            reader,
+            shared,
+            seen: 0,
+        },
+    )
+}
+
+/// The sending half: publishes values and wakes the [`Receiver`]s.
+///
+/// Dropping the sender closes the channel: receivers can still read the
+/// last value, and [`Receiver::changed()`] fails once they have seen it.
+pub struct Sender<T> {
+    writer: Writer<T>,
+    shared: Arc<Shared>,
+}
+
+impl<T> Sender<T> {
+    /// Publish `val` and wake every receiver waiting in
+    /// [`Receiver::changed()`].
+    ///
+    /// Never blocks and never waits for receivers.
+    pub fn send(&mut self, val: T) {
+        self.send_box(Box::new(val));
+    }
+
+    /// Like [`send()`](Sender::send), but takes an already boxed value and
+    /// returns the old values that no receiver is reading anymore, so their
+    /// allocations can be reused.
+    ///
+    /// See [`local_rcu::Writer::write()`].
+    pub fn send_box(&mut self, val: Box<T>) -> Vec<Box<T>> {
+        let old = self.writer.write(val);
+        // after the write: everyone woken up reads `val` (or a newer value)
+        self.shared.state.fetch_add(VERSION_STEP, Ordering::SeqCst);
+        self.shared.changed.notify(usize::MAX);
+        old
+    }
+
+    /// Read the latest value sent.
+    // named after `tokio::sync::watch::Sender::borrow()`
+    #[allow(clippy::should_implement_trait)]
+    pub fn borrow(&self) -> &T {
+        self.writer.read()
+    }
+
+    /// Create a new receiver.
+    ///
+    /// It considers the current value seen: its first
+    /// [`changed()`](Receiver::changed) waits for the next
+    /// [`send()`](Sender::send).
+    pub fn subscribe(&self) -> Receiver<T> {
+        Receiver {
+            reader: self.writer.reader(),
+            seen: self.shared.load().version(),
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        self.shared.state.fetch_or(CLOSED, Ordering::SeqCst);
+        self.shared.changed.notify(usize::MAX);
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Sender<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sender")
+            .field("value", self.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The receiving half: reads the latest value and waits for changes.
+///
+/// Cloning gives a receiver for the same channel that has seen the same
+/// values as the original. Each receiver tracks what it has seen by itself.
+pub struct Receiver<T> {
+    reader: Reader<T>,
+    shared: Arc<Shared>,
+    /// version of the last value marked as seen
+    seen: usize,
+}
+
+impl<T> Receiver<T> {
+    /// Read the latest value, without marking it as seen.
+    ///
+    /// Wait-free; the sender is never blocked by the returned guard, but
+    /// the value it points to is kept alive until the guard is dropped.
+    pub fn borrow(&mut self) -> ReadGuard<'_, T> {
+        self.reader.read()
+    }
+
+    /// Read the latest value and mark it as seen: the next
+    /// [`changed()`](Receiver::changed) waits for a newer one.
+    ///
+    /// If a value is sent while this is running, the guard may already
+    /// refer to it while it is not yet marked as seen; the next `changed()`
+    /// then completes immediately.
+    pub fn borrow_and_update(&mut self) -> ReadGuard<'_, T> {
+        // version first: the value read is at least as new as the version
+        self.seen = self.shared.load().version();
+        self.reader.read()
+    }
+
+    /// Mark the latest value as seen without reading it.
+    pub fn mark_unchanged(&mut self) {
+        self.seen = self.shared.load().version();
+    }
+
+    /// Has a value been sent that this receiver has not seen?
+    ///
+    /// Fails if the [`Sender`] was dropped and this receiver has seen the
+    /// last value.
+    pub fn has_changed(&self) -> Result<bool, RecvError> {
+        let state = self.shared.load();
+        if state.version() != self.seen {
+            Ok(true)
+        } else if state.is_closed() {
+            Err(RecvError(()))
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Has the [`Sender`] been dropped?
+    ///
+    /// The last value can still be read.
+    pub fn is_closed(&self) -> bool {
+        self.shared.load().is_closed()
+    }
+
+    /// Wait for a value this receiver has not seen, and mark it as seen.
+    ///
+    /// Completes immediately if such a value was already sent. Use
+    /// [`borrow()`](Receiver::borrow) afterwards to read it. Values are
+    /// not queued: if several were sent, only the latest can be read.
+    ///
+    /// Fails once the [`Sender`] is dropped and this receiver has seen the
+    /// last value. A value sent just before the sender was dropped is still
+    /// reported first.
+    ///
+    /// # Cancel safety
+    ///
+    /// Cancel safe: if the future is dropped before it completes, no change
+    /// is marked as seen, and the next call reports it.
+    pub async fn changed(&mut self) -> Result<(), RecvError> {
+        loop {
+            if self.take_change()? {
+                return Ok(());
+            }
+            // Register interest _before_ checking again: a notification
+            // sent before the listener exists would be lost.
+            let listener = self.shared.changed.listen();
+            if self.take_change()? {
+                return Ok(());
+            }
+            listener.await;
+        }
+    }
+
+    /// Wait for a value for which `f` returns `true`, starting with the
+    /// current one (seen or not). Every value checked is marked as seen.
+    ///
+    /// The value may be replaced as soon as this returns: a later
+    /// [`borrow()`](Receiver::borrow) can return a newer value that `f`
+    /// would reject. To use the matching value, copy what is needed out of
+    /// it from within `f`.
+    ///
+    /// Fails if the [`Sender`] is dropped and `f` rejected the last value.
+    ///
+    /// # Cancel safety
+    ///
+    /// Cancel safe in the same way as [`changed()`](Receiver::changed), but
+    /// values `f` rejected before the cancellation stay marked as seen.
+    pub async fn wait_for(&mut self, mut f: impl FnMut(&T) -> bool) -> Result<(), RecvError> {
+        loop {
+            if f(&self.borrow_and_update()) {
+                return Ok(());
+            }
+            self.changed().await?;
+        }
+    }
+
+    /// If there is an unseen value, mark it as seen and return `true`.
+    fn take_change(&mut self) -> Result<bool, RecvError> {
+        let changed = self.has_changed()?;
+        if changed {
+            self.seen = self.shared.load().version();
+        }
+        Ok(changed)
+    }
+}
+
+impl<T> Clone for Receiver<T> {
+    fn clone(&self) -> Self {
+        Receiver {
+            reader: self.reader.clone(),
+            shared: self.shared.clone(),
+            seen: self.seen,
+        }
+    }
+}
+
+impl<T> fmt::Debug for Receiver<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Receiver")
+            .field("seen", &(self.seen / VERSION_STEP))
+            .field("closed", &self.is_closed())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The [`Sender`] was dropped, and the receiver has seen the last value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecvError(());
+
+impl fmt::Display for RecvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("channel closed")
+    }
+}
+
+impl std::error::Error for RecvError {}
