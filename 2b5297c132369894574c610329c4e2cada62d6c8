@@ -1,0 +1,130 @@
+Benchmarks recorded by CI. Counts (instr, allocs, bytes, values) are exact;
+times (ns) are from shared runners and indicative only.
+
+x86_64 (Intel(R) Xeon(R) 6975P-C, 4 vCPU):
+  isolated/allocations/read(), plain reader                                                       0 allocs
+  isolated/allocations/read(), CachedReader, value unchanged                                      0 allocs
+  isolated/allocations/write(), no readers                                                        2 allocs
+  isolated/allocations/write(), 1 idle reader                                                     2 allocs
+  isolated/allocations/write(), 6 idle readers                                                    2 allocs
+  isolated/allocations/write(), 1 reader reads after each write                                   2 allocs
+  isolated/allocations/write(), 1 guard held across each write                                    2 allocs
+  isolated/allocations/write(), 6 guards held across each write                                   2 allocs
+  isolated/allocations/write(), 1 guard held throughout                                           1 allocs
+  isolated/allocations/write(), 1 idle pinned CachedReader                                        2 allocs
+  isolated/allocations/write(), 1 CachedReader reads after each write                             2 allocs
+  isolated/allocations/write_sync_into(), no readers                                              1 allocs
+  isolated/allocations/write_sync_into(), 1 reader reads after each write                         1 allocs
+  isolated/allocations/write_sync_into() reusing boxes, no readers                                0 allocs
+  isolated/allocations/write_sync_into() reusing boxes, 1 reader reads after each write           0 allocs
+  isolated/allocations/write_nosync() + try_sync() every 128, 1 idle reader                       1.01 allocs
+  isolated/instructions/read(), plain reader                                                      16 instr
+  isolated/instructions/read(), CachedReader, value unchanged                                     8 instr
+  isolated/instructions/write(), no readers                                                       459 instr
+  isolated/instructions/write(), 1 idle reader                                                    471 instr
+  isolated/instructions/write(), 6 idle readers                                                   531 instr
+  isolated/instructions/write(), 1 reader reads after each write                                  494 instr
+  isolated/instructions/write(), 1 guard held across each write                                   738 instr
+  isolated/instructions/write(), 6 guards held across each write                                  1079 instr
+  isolated/instructions/write(), 1 guard held throughout                                          241686 instr
+  isolated/instructions/write(), 1 idle pinned CachedReader                                       678 instr
+  isolated/instructions/write(), 1 CachedReader reads after each write                            920 instr
+  isolated/instructions/write_sync_into(), no readers                                             291 instr
+  isolated/instructions/write_sync_into(), 1 reader reads after each write                        345 instr
+  isolated/instructions/write_sync_into() reusing boxes, no readers                               210 instr
+  isolated/instructions/write_sync_into() reusing boxes, 1 reader reads after each write          256 instr
+  isolated/instructions/write_nosync() + try_sync() every 128, 1 idle reader                      379.1 instr
+  isolated/memory/slot with no readers (32 byte value)                                            544 bytes
+  isolated/memory/each reader (of 1024)                                                           272 bytes
+  isolated/held back/1 idle pinned CachedReader, after 100000 writes                              1 values
+  isolated/ns per write/write(), 1 guard held throughout (2000 values held back)                  2289.81 ns
+  isolated/ns per write/write(), 2 guards held throughout (2000 values held back)                 2386.66 ns
+  isolated/ns per write/write(), 6 guards held throughout (2000 values held back)                 4561.79 ns
+  isolated/ns per write/write(), no readers                                                       35.83 ns
+  isolated/ns per write/write_sync_into(), no readers                                             29.59 ns
+  isolated/ns per write/write_sync_into() reusing boxes, no readers                               23.73 ns
+  isolated/ns per write/write_nosync() + try_sync() every 128, no readers                         31.23 ns
+  isolated/ns per read/R=1 plain, no writer                                                       6.49 ns
+  isolated/ns per read/R=1 cached, no writer                                                      0.42 ns
+  isolated/ns per write/write(), R=1 plain readers                                                289.94 ns
+  isolated/ns per read/R=1 plain, writer: write(), one per 1000 ns                                10.63 ns
+  isolated/ns per write/write(), R=1 cached readers                                               286.41 ns
+  isolated/ns per read/R=1 cached, writer: write(), one per 1000 ns                               0.55 ns
+  isolated/ns per write/write_sync_into(), R=1 plain readers                                      275.9 ns
+  isolated/ns per write/write_sync_into() reusing boxes, R=1 plain readers                        217.08 ns
+  isolated/ns per write/write_nosync() + try_sync() every 128, R=1 plain readers                  117.78 ns
+  isolated/ns per read/R=1 plain, writer: write_nosync() + try_sync() every 128, one per 1000 ns  8.03 ns
+  isolated/ns per read/R=3 plain, no writer                                                       8.86 ns
+  isolated/ns per read/R=3 cached, no writer                                                      0.62 ns
+  isolated/ns per write/write(), R=3 plain readers                                                246.09 ns
+  isolated/ns per read/R=3 plain, writer: write(), one per 1000 ns                                13.39 ns
+  isolated/ns per write/write(), R=3 cached readers                                               284.07 ns
+  isolated/ns per read/R=3 cached, writer: write(), one per 1000 ns                               0.86 ns
+  isolated/ns per write/write_sync_into(), R=3 plain readers                                      235.8 ns
+  isolated/ns per write/write_sync_into() reusing boxes, R=3 plain readers                        242.71 ns
+  isolated/ns per write/write_nosync() + try_sync() every 128, R=3 plain readers                  195.89 ns
+  isolated/ns per read/R=3 plain, writer: write_nosync() + try_sync() every 128, one per 1000 ns  13.21 ns
+
+aarch64 (Neoverse-N2, 4 vCPU):
+  isolated/allocations/read(), plain reader                                                       0 allocs
+  isolated/allocations/read(), CachedReader, value unchanged                                      0 allocs
+  isolated/allocations/write(), no readers                                                        2 allocs
+  isolated/allocations/write(), 1 idle reader                                                     2 allocs
+  isolated/allocations/write(), 6 idle readers                                                    2 allocs
+  isolated/allocations/write(), 1 reader reads after each write                                   2 allocs
+  isolated/allocations/write(), 1 guard held across each write                                    2 allocs
+  isolated/allocations/write(), 6 guards held across each write                                   2 allocs
+  isolated/allocations/write(), 1 guard held throughout                                           1 allocs
+  isolated/allocations/write(), 1 idle pinned CachedReader                                        2 allocs
+  isolated/allocations/write(), 1 CachedReader reads after each write                             2 allocs
+  isolated/allocations/write_sync_into(), no readers                                              1 allocs
+  isolated/allocations/write_sync_into(), 1 reader reads after each write                         1 allocs
+  isolated/allocations/write_sync_into() reusing boxes, no readers                                0 allocs
+  isolated/allocations/write_sync_into() reusing boxes, 1 reader reads after each write           0 allocs
+  isolated/allocations/write_nosync() + try_sync() every 128, 1 idle reader                       1.01 allocs
+  isolated/instructions/read(), plain reader                                                      15 instr
+  isolated/instructions/read(), CachedReader, value unchanged                                     7 instr
+  isolated/instructions/write(), no readers                                                       640 instr
+  isolated/instructions/write(), 1 idle reader                                                    652 instr
+  isolated/instructions/write(), 6 idle readers                                                   712 instr
+  isolated/instructions/write(), 1 reader reads after each write                                  672 instr
+  isolated/instructions/write(), 1 guard held across each write                                   893 instr
+  isolated/instructions/write(), 6 guards held across each write                                  1218 instr
+  isolated/instructions/write(), 1 guard held throughout                                          202584 instr
+  isolated/instructions/write(), 1 idle pinned CachedReader                                       841 instr
+  isolated/instructions/write(), 1 CachedReader reads after each write                            1080 instr
+  isolated/instructions/write_sync_into(), no readers                                             378 instr
+  isolated/instructions/write_sync_into(), 1 reader reads after each write                        418 instr
+  isolated/instructions/write_sync_into() reusing boxes, no readers                               193 instr
+  isolated/instructions/write_sync_into() reusing boxes, 1 reader reads after each write          239 instr
+  isolated/instructions/write_nosync() + try_sync() every 128, 1 idle reader                      278.9 instr
+  isolated/memory/slot with no readers (32 byte value)                                            544 bytes
+  isolated/memory/each reader (of 1024)                                                           272 bytes
+  isolated/held back/1 idle pinned CachedReader, after 100000 writes                              1 values
+  isolated/ns per write/write(), 1 guard held throughout (2000 values held back)                  1926.12 ns
+  isolated/ns per write/write(), 2 guards held throughout (2000 values held back)                 2243.9 ns
+  isolated/ns per write/write(), 6 guards held throughout (2000 values held back)                 7183.41 ns
+  isolated/ns per write/write(), no readers                                                       57.47 ns
+  isolated/ns per write/write_sync_into(), no readers                                             32.12 ns
+  isolated/ns per write/write_sync_into() reusing boxes, no readers                               24.95 ns
+  isolated/ns per write/write_nosync() + try_sync() every 128, no readers                         27.76 ns
+  isolated/ns per read/R=1 plain, no writer                                                       5.91 ns
+  isolated/ns per read/R=1 cached, no writer                                                      0.45 ns
+  isolated/ns per write/write(), R=1 plain readers                                                149.76 ns
+  isolated/ns per read/R=1 plain, writer: write(), one per 1000 ns                                7.22 ns
+  isolated/ns per write/write(), R=1 cached readers                                               174.97 ns
+  isolated/ns per read/R=1 cached, writer: write(), one per 1000 ns                               0.53 ns
+  isolated/ns per write/write_sync_into(), R=1 plain readers                                      141.78 ns
+  isolated/ns per write/write_sync_into() reusing boxes, R=1 plain readers                        129.63 ns
+  isolated/ns per write/write_nosync() + try_sync() every 128, R=1 plain readers                  67.09 ns
+  isolated/ns per read/R=1 plain, writer: write_nosync() + try_sync() every 128, one per 1000 ns  6.62 ns
+  isolated/ns per read/R=3 plain, no writer                                                       5.91 ns
+  isolated/ns per read/R=3 cached, no writer                                                      0.46 ns
+  isolated/ns per write/write(), R=3 plain readers                                                238.36 ns
+  isolated/ns per read/R=3 plain, writer: write(), one per 1000 ns                                7.41 ns
+  isolated/ns per write/write(), R=3 cached readers                                               225.18 ns
+  isolated/ns per read/R=3 cached, writer: write(), one per 1000 ns                               0.57 ns
+  isolated/ns per write/write_sync_into(), R=3 plain readers                                      217.27 ns
+  isolated/ns per write/write_sync_into() reusing boxes, R=3 plain readers                        214.07 ns
+  isolated/ns per write/write_nosync() + try_sync() every 128, R=3 plain readers                  100.09 ns
+  isolated/ns per read/R=3 plain, writer: write_nosync() + try_sync() every 128, one per 1000 ns  7.05 ns
