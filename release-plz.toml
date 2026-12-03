@@ -9,3 +9,10 @@ changelog_update = true
 name = "local-rcu-left-right"
 release = false
 changelog_update = false
+
+# not released yet: remove this entry (and `publish = false` in its
+# Cargo.toml) to start releasing it
+[[package]]
+name = "local-rcu-async"
+release = false
+changelog_update = false

@@ -1,0 +1,28 @@
+[package]
+name = "local-rcu-async"
+version = "0.1.0"
+edition = "2021"
+license = "OSL-3.0"
+description = "async change notification (tokio::sync::watch style) on top of local-rcu"
+repository = "https://github.com/codyps/local-rcu"
+# not released yet: remove this (and the `release = false` entry in
+# ../release-plz.toml) to publish
+publish = false
+
+[dependencies]
+local-rcu = { path = "..", version = "1.2.0" }
+event-listener = "5.4.2"
+
+[dev-dependencies]
+# a minimal executor for tests and doctests; the crate itself is
+# runtime-agnostic
+pollster = "0.4"
+# benchmark opponents
+tokio = { version = "1", default-features = false, features = ["sync"] }
+arc-swap = "1"
+criterion = "0.8"
+postage = { version = "0.5.0", default-features = false }
+
+[[bench]]
+name = "vs_watch"
+harness = false

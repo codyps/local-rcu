@@ -147,3 +147,96 @@ fn many_readers_and_values_per_batch() {
 
     assert_eq!(live(&vals), 0);
 }
+
+/// `sync_then_write()` gives `make` the current value and every old one, and hands back the
+/// value it replaced when nobody reads it.
+#[test]
+fn sync_then_write_collects_before_make() {
+    let (mut w, mut r) = slot(0u32);
+    let mut old = Vec::new();
+
+    // nothing old yet: `make` only gets what was in `old` already
+    w.sync_then_write(&mut old, |current, old| {
+        assert_eq!(*current, 0);
+        assert!(old.is_empty());
+        Box::new(1)
+    });
+    // no reader was in a read section: the replaced value came straight back
+    assert_eq!(old.iter().map(|b| **b).collect::<Vec<_>>(), [0]);
+    assert_eq!(*r.read(), 1);
+
+    // values replaced by `write_nosync()` have not been looked at: they are collected first
+    w.write_nosync(Box::new(2));
+    w.write_nosync(Box::new(3));
+    w.sync_then_write(&mut old, |current, old| {
+        assert_eq!(*current, 3);
+        let mut have: Vec<_> = old.iter().map(|b| **b).collect();
+        have.sort_unstable();
+        assert_eq!(have, [0, 1, 2]);
+        // reuse one of them
+        let mut next = old.pop().unwrap();
+        *next = 4;
+        next
+    });
+    assert_eq!(*r.read(), 4);
+    assert_eq!(old.len(), 3);
+    assert!(!w.has_old_values());
+}
+
+/// `try_sync_then_write()` does nothing while a reader holds an old value.
+#[test]
+fn try_sync_then_write_does_not_wait() {
+    let (mut w, mut r) = slot(0u32);
+    let mut r2 = r.clone();
+    let mut old = Vec::new();
+
+    let g = r.read();
+    assert!(w.try_sync_then_write(&mut old, |_, _| Box::new(1)));
+    // 0 is held by `g`
+    assert!(old.is_empty());
+
+    let mut called = false;
+    let written = w.try_sync_then_write(&mut old, |_, _| {
+        called = true;
+        Box::new(2)
+    });
+    assert!(!written && !called);
+    assert_eq!(*r2.read(), 1);
+    assert_eq!(*g, 0);
+    assert!(old.is_empty());
+
+    drop(g);
+    assert!(w.try_sync_then_write(&mut old, |current, old| {
+        assert_eq!(*current, 1);
+        assert_eq!(old.iter().map(|b| **b).collect::<Vec<_>>(), [0]);
+        Box::new(2)
+    }));
+    assert_eq!(*r2.read(), 2);
+    assert_eq!(old.iter().map(|b| **b).collect::<Vec<_>>(), [0, 1]);
+}
+
+/// A panic in `make` writes nothing and leaves the slot usable (its lock is not poisoned).
+#[test]
+fn sync_then_write_survives_a_panic_in_make() {
+    let vals = [Arc::new(0), Arc::new(1)];
+    {
+        let (mut w, mut r) = slot(vals[0].clone());
+        let mut old = Vec::new();
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            w.sync_then_write(&mut old, |_, _| panic!("make failed"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(**r.read(), 0);
+
+        // both of these take the lock
+        let mut r2 = w.reader();
+        w.sync_then_write(&mut old, |_, _| Box::new(vals[1].clone()));
+        assert_eq!(**r2.read(), 1);
+        assert_eq!(old.len(), 1);
+    }
+    assert_eq!(
+        vals.iter().map(Arc::strong_count).collect::<Vec<_>>(),
+        [1, 1]
+    );
+}

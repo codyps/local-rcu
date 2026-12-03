@@ -378,3 +378,44 @@ fn value_returns_while_another_reader_is_in_a_section() {
     old.sort_unstable();
     assert_eq!(old, [2, 3]);
 }
+
+/// `sync_then_write()` hands old values to `make`, which changes them in place and writes
+/// them again. A reader that could still see one while it is being changed would observe a
+/// half-updated value (and, under miri, a data race).
+#[test]
+fn sync_then_write_reuses_only_vacated_values() {
+    use std::thread;
+
+    const READERS: usize = 2;
+    let last: u64 = if cfg!(miri) { 20 } else { 2000 };
+
+    let (mut w, r) = local_rcu::slot([0u64; 8]);
+
+    thread::scope(|s| {
+        for _ in 0..READERS {
+            let mut r = r.clone();
+            s.spawn(move || loop {
+                let g = r.read();
+                let first = g[0];
+                assert!(g.iter().all(|e| *e == first), "half-updated value");
+                if first == last {
+                    break;
+                }
+            });
+        }
+
+        let mut old: Vec<Box<[u64; 8]>> = Vec::new();
+        for i in 1..=last {
+            w.sync_then_write(&mut old, |current, old| {
+                assert_eq!(current[0], i - 1);
+                // two copies are enough: the one readers saw before `current` is back
+                assert!(old.len() <= 1);
+                let mut next = old.pop().unwrap_or_else(|| Box::new(*current));
+                for e in next.iter_mut() {
+                    *e = i;
+                }
+                next
+            });
+        }
+    });
+}

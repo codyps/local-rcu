@@ -278,6 +278,44 @@ fn loom_cached_reader_concurrent_with_writes() {
     });
 }
 
+/// The writer uses `sync_then_write()`, dropping every old value inside `make` (where they
+/// are supposed to be free of readers), while a reader reads.
+#[cfg(loom)]
+#[test]
+fn loom_sync_then_write_concurrent_with_read() {
+    use loom::sync::atomic::Ordering;
+
+    loom::model(|| {
+        let (mut tx, mut rx) = local_rcu::slot(Tracked::new(0));
+
+        let reader = thread::spawn(move || {
+            let v = rx.read();
+            assert!(!v.dropped.load(Ordering::SeqCst), "read a dropped value");
+            let seen = v.v;
+            loom::thread::yield_now();
+            assert!(
+                !v.dropped.load(Ordering::SeqCst),
+                "value dropped while borrowed"
+            );
+            seen
+        });
+
+        let mut old = Vec::new();
+        for i in 1..=2 {
+            tx.sync_then_write(&mut old, |current, old| {
+                assert_eq!(current.v, i - 1);
+                old.clear();
+                Box::new(Tracked::new(i))
+            });
+        }
+
+        let seen = reader.join().unwrap();
+        assert!(seen <= 2);
+        old.extend(tx.sync());
+        assert!(!tx.has_old_values());
+    });
+}
+
 /// A pinned cached reader is released (or dropped) while the writer is publishing.
 #[cfg(loom)]
 #[test]

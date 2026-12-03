@@ -64,13 +64,20 @@ Example: [`examples/left_right.rs`](examples/left_right.rs)
 2. Modify the old value returned by `local_rcu::Writer::sync()` (ie: do your own
    `Absorb`) and pass it to the `Writer::write()` call.
 
+`local_rcu::Writer::sync_then_write()` does both steps in one call, taking the
+writer's lock once: it waits for the old values, hands them to a closure that
+returns the value to write, and writes it.
+
 Note: `Writer::new()` only takes 1 initial value, and `Writer::write()` will try
 to return the old value if it can. This means there will need to be extra code
 to track the "alternate" value that you'll be updating.
 
 ### `tokio::sync::watch`
 
-Example: [`examples/watch.rs`](examples/watch.rs)
+Crate: [`local-rcu-async`](local-rcu-async) (`channel()`, `Sender::send()`,
+`Receiver::changed()`), which packages the steps below.
+
+Example of doing it by hand: [`examples/watch.rs`](examples/watch.rs)
 
 1. Pair an [`event-listener`](https://crates.io/crates/event-listener) with a `local_rcu::Writer`
 2. Have each reader listen for events on `event-listener` to know to do another read.

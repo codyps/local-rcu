@@ -24,7 +24,7 @@ use loom::{
     sync::{atomic, Arc, Mutex},
     thread,
 };
-use std::{cell::UnsafeCell, fmt, marker::PhantomData, ops::Deref};
+use std::{cell::UnsafeCell, fmt, marker::PhantomData, ops::Deref, panic};
 #[cfg(not(loom))]
 use std::{
     sync::{atomic, Arc, Mutex},
@@ -663,6 +663,15 @@ impl<T> Writer<T> {
     /// [`Writer::write_sync_into()`].
     pub fn try_sync_into(&mut self, old: &mut Vec<Box<T>>) {
         let mut epochs = self.shared.epochs.lock().unwrap();
+        self.try_sync_locked(&epochs, old);
+        Self::sweep_dead(self.state_mut(), &mut epochs.slab);
+    }
+
+    /// What [`Writer::try_sync_into()`] does with the lock: collect the old values whose
+    /// readers have moved on, and track the readers of values not looked at yet.
+    ///
+    /// Requires `epochs` to be locked.
+    fn try_sync_locked(&self, epochs: &Readers, old: &mut Vec<Box<T>>) {
         if self.state().unscanned.is_empty() {
             // Nothing new to track, so no fence and no full scan: only the readers tracked
             // for the waiting batches are looked at.
@@ -685,9 +694,8 @@ impl<T> Writer<T> {
                 old,
             );
         } else {
-            self.scan_collect_track(&epochs, old);
+            self.scan_collect_track(epochs, old);
         }
-        Self::sweep_dead(self.state_mut(), &mut epochs.slab);
     }
 
     /// Track the readers of the values retired since the last scan, and collect the waiting
@@ -858,6 +866,103 @@ impl<T> Writer<T> {
         }
 
         r
+    }
+
+    /// Wait for all old values, then write the value `make` builds, with the lock taken once
+    ///
+    /// The same as [`Writer::sync()`] followed by [`Writer::write_sync_into()`], with the
+    /// value to write made in between by `make`. `make` is given the current value and
+    /// `old`, which by then holds every value this writer has replaced (after whatever was
+    /// in it before the call): no reader can be using any of them. So a value in `old` can
+    /// be updated in place and written again, which is how a writer that keeps two copies
+    /// of its data and alternates between them (as the `left-right` crate does) works:
+    ///
+    /// ```
+    /// let (mut w, mut r) = local_rcu::slot(vec![0u32]);
+    /// let mut old: Vec<Box<Vec<u32>>> = Vec::new();
+    ///
+    /// for i in 1..=10 {
+    ///     w.sync_then_write(&mut old, |current, old| {
+    ///         // the copy readers saw before `current`, if it has come back already
+    ///         let mut next = old.pop().unwrap_or_default();
+    ///         (*next).clone_from(current);
+    ///         next.push(i);
+    ///         next
+    ///     });
+    ///     assert_eq!(r.read().len(), i as usize + 1);
+    /// }
+    /// ```
+    ///
+    /// After the write, the value it replaced is appended to `old` if no reader is using it.
+    ///
+    /// Like `sync()`, this waits (yielding the thread) for as long as a reader stays in a
+    /// read section that started before the previous write: a reader that never leaves
+    /// blocks it forever. [`Writer::try_sync_then_write()`] does not wait.
+    ///
+    /// `make` runs with the slot's internal lock held, so that old values are looked for and
+    /// the new one is published without unlocking in between. Creating a reader for this
+    /// slot (cloning one, for example) takes that lock: doing so inside `make` deadlocks.
+    /// Reading through an existing reader is fine. If `make` panics, nothing is written and
+    /// the writer stays usable.
+    pub fn sync_then_write<F>(&mut self, old: &mut Vec<Box<T>>, make: F)
+    where
+        F: FnOnce(&T, &mut Vec<Box<T>>) -> Box<T>,
+    {
+        let written = self.sync_then_write_inner(old, make, true);
+        debug_assert!(written);
+    }
+
+    /// [`Writer::sync_then_write()`], unless that would have to wait
+    ///
+    /// Looks once for old values. If all of them have come back, calls `make` and writes
+    /// the value it returns, as `sync_then_write()` does, and returns `true`. If a reader
+    /// may still be using one, returns `false`: `make` is not called and nothing is
+    /// written. The old values that did come back are appended to `old` either way.
+    pub fn try_sync_then_write<F>(&mut self, old: &mut Vec<Box<T>>, make: F) -> bool
+    where
+        F: FnOnce(&T, &mut Vec<Box<T>>) -> Box<T>,
+    {
+        self.sync_then_write_inner(old, make, false)
+    }
+
+    fn sync_then_write_inner<F>(&mut self, old: &mut Vec<Box<T>>, make: F, wait: bool) -> bool
+    where
+        F: FnOnce(&T, &mut Vec<Box<T>>) -> Box<T>,
+    {
+        let mut epochs = self.shared.epochs.lock().unwrap();
+        loop {
+            self.try_sync_locked(&epochs, old);
+            if !self.has_old_values() {
+                break;
+            }
+            if !wait {
+                Self::sweep_dead(self.state_mut(), &mut epochs.slab);
+                return false;
+            }
+            // Not with the lock held: a reader may need it (to make another reader) before
+            // it leaves the read section we are waiting for.
+            drop(epochs);
+            thread::yield_now();
+            epochs = self.shared.epochs.lock().unwrap();
+        }
+
+        // A panic in `make` must not unwind through the lock guard: that would poison the
+        // lock, and with it the slot (every later write, and every new reader, would panic).
+        // Nothing has been changed yet, so there is nothing else to undo.
+        let made = panic::catch_unwind(panic::AssertUnwindSafe(|| make(self.read(), old)));
+        let val = match made {
+            Ok(val) => val,
+            Err(payload) => {
+                drop(epochs);
+                panic::resume_unwind(payload)
+            }
+        };
+
+        // every old value is back, so this scan only tracks the readers of the one replaced
+        self.publish(val);
+        self.scan_collect_track(&epochs, old);
+        Self::sweep_dead(self.state_mut(), &mut epochs.slab);
+        true
     }
 
     /// Write a new value, without checking if any old values are no longer in use
