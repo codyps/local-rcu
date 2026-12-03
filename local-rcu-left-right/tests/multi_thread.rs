@@ -198,6 +198,60 @@ fn mixing_relaxed_and_blocking_publishes() {
     assert_eq!(&**r.enter().unwrap(), &[1, 2, 3, 4, 5, 6, 7]);
 }
 
+/// A snapshot that `publish_relaxed()` replaced while a reader used it comes
+/// back to the writer later, during a `publish()`. It is stale, and must not
+/// be taken for the non-published copy (which a reader may still be using).
+#[test]
+fn stale_relaxed_snapshot_is_not_taken_for_the_other_copy() {
+    let (mut w, r) = local_rcu_left_right::new::<Vec<u64>, Push>();
+    let mut r1 = r.clone();
+    let mut r2 = r.clone();
+    w.append(Push(1)).publish();
+
+    // pins the published copy across a relaxed publish
+    let pinned = r1.enter().unwrap();
+    w.append(Push(2)).publish_relaxed();
+    drop(pinned);
+
+    // comes back here, while a reader keeps the snapshot that this replaces
+    let pinned = r2.enter().unwrap();
+    assert_eq!(&**pinned, &[1, 2]);
+    w.append(Push(3)).publish();
+    drop(pinned);
+
+    w.append(Push(4)).publish();
+    assert_eq!(&**r1.enter().unwrap(), &[1, 2, 3, 4]);
+    w.append(Push(5)).publish();
+    assert_eq!(&**r1.enter().unwrap(), &[1, 2, 3, 4, 5]);
+}
+
+/// Several stale snapshots, and the non-published copy, coming back from the
+/// writer at once.
+#[test]
+fn many_stale_relaxed_snapshots_come_back_at_once() {
+    let (mut w, r) = local_rcu_left_right::new::<Vec<u64>, Push>();
+    let mut r1 = r.clone();
+    let mut r2 = r.clone();
+    w.append(Push(1)).publish();
+
+    // every relaxed publish in here leaves the snapshot it replaces with the
+    // writer
+    let pinned = r1.enter().unwrap();
+    w.append(Push(2)).publish_relaxed();
+    w.append(Push(3)).publish_relaxed();
+    w.append(Push(4)).publish_relaxed();
+    assert_eq!(&**pinned, &[1]);
+    assert!(!w.append(Push(5)).try_publish(), "old values are in use");
+    drop(pinned);
+
+    assert!(w.try_publish());
+    assert_eq!(&**r2.enter().unwrap(), &[1, 2, 3, 4, 5]);
+    w.append(Push(6)).publish();
+    w.append(Push(7)).publish_relaxed();
+    w.append(Push(8)).publish();
+    assert_eq!(&**r2.enter().unwrap(), &[1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
 #[test]
 fn handles_are_debug() {
     #[derive(Debug)]

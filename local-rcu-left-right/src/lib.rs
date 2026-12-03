@@ -273,10 +273,38 @@ pub struct WriteHandle<T, O> {
     /// The non-published copy. `None` while the copy readers used before the
     /// last publish has not been handed back by `writer` yet.
     alternate: Option<Box<T>>,
+    /// Which of the values `writer` still holds is the non-published copy:
+    /// its address, while `alternate` is `None`.
+    ///
+    /// `writer` can hold other old values as well: every
+    /// [`publish_relaxed`](Self::publish_relaxed) leaves the snapshot it
+    /// replaced there, for as long as a reader uses it. Those are stale and
+    /// are dropped when they come back, in any number and at any time, so
+    /// the copy cannot be told apart by counting what comes back.
+    ///
+    /// (An address rather than a pointer: it is only compared, and the
+    /// handle stays `Send`. No other value handed back can have it, as the
+    /// copy is not freed while `writer` holds it. Zero-sized values all
+    /// have the same address, and are all the same value.)
+    lent: Option<usize>,
     log: Log<O>,
-    /// Where `writer` puts the copies it hands back. Kept (empty) between
+    /// Where `writer` puts the values it hands back. Kept (empty) between
     /// calls so that taking a copy back does not allocate.
     returned: Vec<Box<T>>,
+}
+
+/// The address `WriteHandle::lent` identifies a value by.
+fn addr_of<T>(val: &T) -> usize {
+    std::ptr::from_ref(val).addr()
+}
+
+/// Take the non-published copy out of `returned`, if the writer has handed
+/// it back. What else is in `returned` stays there.
+fn take_lent<T>(lent: &mut Option<usize>, returned: &mut Vec<Box<T>>) -> Option<Box<T>> {
+    let wanted = (*lent)?;
+    let at = returned.iter().position(|val| addr_of(&**val) == wanted)?;
+    *lent = None;
+    Some(returned.swap_remove(at))
 }
 
 impl<T, O> fmt::Debug for WriteHandle<T, O>
@@ -303,6 +331,7 @@ where
             WriteHandle {
                 writer,
                 alternate: Some(Box::new(alternate)),
+                lent: None,
                 log: Log {
                     oplog: VecDeque::new(),
                     swap_index: 0,
@@ -322,17 +351,18 @@ where
         let WriteHandle {
             writer,
             alternate,
+            lent,
             log,
             returned,
         } = self;
 
-        // One call (and one lock of the slot) for all of it. While the
-        // non-published copy is in hand the writer has no old value to wait
-        // for; otherwise that copy is the one old value it waits for.
+        // One call (and one lock of the slot) for all of it. It waits for
+        // every old value the writer holds: the non-published copy, unless
+        // it is in hand, and any snapshot `publish_relaxed()` left behind.
         let make = |other: &T, returned: &mut Vec<Box<T>>| {
             if alternate.is_none() {
-                debug_assert!(returned.len() == 1);
-                *alternate = returned.pop();
+                // (all old values are back, so it is among them)
+                *alternate = take_lent(lent, returned);
             }
             // (in place: if an `Absorb` method panics, the copy is not lost)
             log.apply(
@@ -342,6 +372,9 @@ where
                 other,
             );
             log.first = false;
+            // `other` is replaced now, and is the non-published copy from
+            // here on
+            *lent = Some(addr_of(other));
             alternate.take().expect("the non-published copy is in hand")
         };
         let published = if wait {
@@ -354,11 +387,17 @@ where
         // If no reader was in the copy that got replaced, it is back
         // already. (And when nothing was published, so is the copy we were
         // waiting for, if a concurrent reader left it just now.)
-        debug_assert!(self.returned.len() <= 1);
-        if self.alternate.is_none() {
-            self.alternate = self.returned.pop();
-        }
+        self.reclaim();
         published
+    }
+
+    /// Sort out what the writer handed back: keep the non-published copy,
+    /// if it is there, and drop the stale snapshots (see `lent`).
+    fn reclaim(&mut self) {
+        if self.alternate.is_none() {
+            self.alternate = take_lent(&mut self.lent, &mut self.returned);
+        }
+        self.returned.clear();
     }
 
     /// Publish all appended operations to readers.
@@ -439,8 +478,7 @@ where
         // the copy in.)
         while self.alternate.is_none() {
             self.writer.try_sync_into(&mut self.returned);
-            debug_assert!(self.returned.len() <= 1);
-            self.alternate = self.returned.pop();
+            self.reclaim();
             if self.alternate.is_none() {
                 std::thread::yield_now();
             }
