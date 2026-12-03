@@ -96,13 +96,76 @@ struct Shared {
     /// loads the state, while the sender stores the state and then looks
     /// for listeners. At least one of them has to see the other.
     state: AtomicUsize,
-    /// Notified on every change to `state`.
+    /// How many [`Receiver::changed()`] calls are waiting (or about to
+    /// wait) on `changed`.
+    ///
+    /// Lets the sender skip `changed` altogether while nobody waits:
+    /// notifying an [`Event`] without listeners costs about as much as the
+    /// rest of a `send()`.
+    ///
+    /// A receiver raises this *before* it registers its listener and loads
+    /// `state`; the sender changes `state` and *then* loads this. All of
+    /// these are `SeqCst`, so either the sender sees the count raised (and
+    /// notifies, as it would without the count), or the receiver's load of
+    /// `state` comes after the sender's change and sees it.
+    waiters: AtomicUsize,
+    /// Notified on every change to `state`, if `waiters` is not 0.
     changed: Event,
 }
 
 impl Shared {
     fn load(&self) -> State {
         State(self.state.load(Ordering::SeqCst))
+    }
+
+    /// Is there a value newer than version `seen`?
+    ///
+    /// Fails if there is none and the channel is closed.
+    fn has_changed(&self, seen: usize) -> Result<bool, RecvError> {
+        let state = self.load();
+        if state.version() != seen {
+            Ok(true)
+        } else if state.is_closed() {
+            Err(RecvError(()))
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// If there is a value newer than version `seen`, mark it as seen and
+    /// return `true`.
+    fn take_change(&self, seen: &mut usize) -> Result<bool, RecvError> {
+        let changed = self.has_changed(*seen)?;
+        if changed {
+            *seen = self.load().version();
+        }
+        Ok(changed)
+    }
+
+    /// Wake the receivers waiting in [`Receiver::changed()`], after a
+    /// change to `state`.
+    fn notify(&self) {
+        // see `Shared::waiters`
+        if self.waiters.load(Ordering::SeqCst) != 0 {
+            self.changed.notify(usize::MAX);
+        }
+    }
+}
+
+/// Counts one waiting [`Receiver::changed()`] in [`Shared::waiters`] until
+/// dropped, which covers a `changed()` future that is cancelled.
+struct Waiting<'a>(&'a Shared);
+
+impl<'a> Waiting<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        shared.waiters.fetch_add(1, Ordering::SeqCst);
+        Waiting(shared)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.waiters.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -127,6 +190,7 @@ pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
     let (writer, reader) = local_rcu::slot(init);
     let shared = Arc::new(Shared {
         state: AtomicUsize::new(0),
+        waiters: AtomicUsize::new(0),
         changed: Event::new(),
     });
     (
@@ -204,7 +268,7 @@ impl<T> Sender<T> {
         // after the write: everyone woken up reads the new value (or a
         // newer one)
         self.shared.state.fetch_add(VERSION_STEP, Ordering::SeqCst);
-        self.shared.changed.notify(usize::MAX);
+        self.shared.notify();
     }
 
     /// Read the latest value sent.
@@ -231,7 +295,7 @@ impl<T> Sender<T> {
 impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         self.shared.state.fetch_or(CLOSED, Ordering::SeqCst);
-        self.shared.changed.notify(usize::MAX);
+        self.shared.notify();
     }
 }
 
@@ -285,14 +349,7 @@ impl<T> Receiver<T> {
     /// Fails if the [`Sender`] was dropped and this receiver has seen the
     /// last value.
     pub fn has_changed(&self) -> Result<bool, RecvError> {
-        let state = self.shared.load();
-        if state.version() != self.seen {
-            Ok(true)
-        } else if state.is_closed() {
-            Err(RecvError(()))
-        } else {
-            Ok(false)
-        }
+        self.shared.has_changed(self.seen)
     }
 
     /// Has the [`Sender`] been dropped?
@@ -317,17 +374,27 @@ impl<T> Receiver<T> {
     /// Cancel safe: if the future is dropped before it completes, no change
     /// is marked as seen, and the next call reports it.
     pub async fn changed(&mut self) -> Result<(), RecvError> {
+        let shared = &*self.shared;
+        if shared.take_change(&mut self.seen)? {
+            return Ok(());
+        }
+        // Tell the sender that someone waits, or it does not notify at all
+        // (see `Shared::waiters`). Counted until this returns or the future
+        // is dropped.
+        let _waiting = Waiting::new(shared);
         loop {
-            if self.take_change()? {
-                return Ok(());
-            }
             // Register interest _before_ checking again: a notification
             // sent before the listener exists would be lost.
-            let listener = self.shared.changed.listen();
-            if self.take_change()? {
+            let listener = shared.changed.listen();
+            if shared.take_change(&mut self.seen)? {
                 return Ok(());
             }
             listener.await;
+            // Usually woken for a change: look before listening again,
+            // which costs much more than this check.
+            if shared.take_change(&mut self.seen)? {
+                return Ok(());
+            }
         }
     }
 
@@ -352,15 +419,6 @@ impl<T> Receiver<T> {
             }
             self.changed().await?;
         }
-    }
-
-    /// If there is an unseen value, mark it as seen and return `true`.
-    fn take_change(&mut self) -> Result<bool, RecvError> {
-        let changed = self.has_changed()?;
-        if changed {
-            self.seen = self.shared.load().version();
-        }
-        Ok(changed)
     }
 }
 
@@ -394,3 +452,56 @@ impl fmt::Display for RecvError {
 }
 
 impl std::error::Error for RecvError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    fn waiters<T>(rx: &Receiver<T>) -> usize {
+        rx.shared.waiters.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn waiters_are_counted_only_while_pending() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let (mut tx, mut rx) = channel(0);
+        let mut rx2 = rx.clone();
+        let probe = rx.clone();
+        assert_eq!(waiters(&probe), 0);
+
+        {
+            let mut a = pin!(rx.changed());
+            assert!(a.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(waiters(&probe), 1);
+            {
+                let mut b = pin!(rx2.changed());
+                assert!(b.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(waiters(&probe), 2);
+                // cancelled: no longer counted
+            }
+            assert_eq!(waiters(&probe), 1);
+
+            tx.send(1);
+            // still counted until the future is done with
+            assert_eq!(a.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        }
+        assert_eq!(waiters(&probe), 0);
+
+        // a change that is already there is reported without waiting
+        tx.send(2);
+        assert_eq!(pin!(rx.changed()).poll(&mut cx), Poll::Ready(Ok(())));
+        assert_eq!(waiters(&probe), 0);
+
+        // the closed channel as well, whether found right away or after waiting
+        {
+            let mut a = pin!(rx.changed());
+            assert!(a.as_mut().poll(&mut cx).is_pending());
+            drop(tx);
+            assert!(matches!(a.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+        }
+        assert_eq!(waiters(&probe), 0);
+    }
+}
