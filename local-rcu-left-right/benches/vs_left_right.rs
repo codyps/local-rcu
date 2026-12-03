@@ -2,7 +2,7 @@
 //! `left-right` crate, using the same operation type on both.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
-use local_rcu_left_right::{Absorb, WriteHandle};
+use local_rcu_left_right::Absorb;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -13,12 +13,14 @@ use std::thread::JoinHandle;
 struct AddOp(i64);
 
 impl Absorb<AddOp> for i64 {
-    fn absorb_first(&mut self, op: &mut AddOp) {
+    fn absorb_first(&mut self, op: &mut AddOp, _: &Self) {
         *self = self.wrapping_add(op.0);
     }
-
-    fn absorb_second(&mut self, op: AddOp) {
+    fn absorb_second(&mut self, op: AddOp, _: &Self) {
         *self = self.wrapping_add(op.0);
+    }
+    fn sync_with(&mut self, first: &Self) {
+        *self = *first;
     }
 }
 
@@ -82,7 +84,7 @@ fn bench_writer(c: &mut Criterion) {
             BenchmarkId::new("local-rcu-left-right", format!("{readers} readers")),
             &readers,
             |b, _| {
-                let (mut w, r) = WriteHandle::<i64, AddOp>::new();
+                let (mut w, r) = local_rcu_left_right::new::<i64, AddOp>();
                 let _load = ReaderLoad::spawn(readers, || {
                     let mut r = r.clone();
                     move || {
@@ -102,7 +104,7 @@ fn bench_writer(c: &mut Criterion) {
             BenchmarkId::new("local-rcu-left-right relaxed", format!("{readers} readers")),
             &readers,
             |b, _| {
-                let (mut w, r) = WriteHandle::<i64, AddOp>::new();
+                let (mut w, r) = local_rcu_left_right::new::<i64, AddOp>();
                 let _load = ReaderLoad::spawn(readers, || {
                     let mut r = r.clone();
                     move || {
@@ -147,7 +149,7 @@ fn bench_read(c: &mut Criterion) {
     let mut group = c.benchmark_group("read (writer idle)");
 
     group.bench_function("local-rcu-left-right", |b| {
-        let (_w, mut r) = WriteHandle::<i64, AddOp>::new();
+        let (_w, mut r) = local_rcu_left_right::new::<i64, AddOp>();
         b.iter(|| {
             black_box(*r.enter().unwrap());
         });
