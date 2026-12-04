@@ -53,15 +53,24 @@ impl Event {
 
     /// Complete every [`Listener`] created so far.
     pub(crate) fn notify(&self) {
-        let mut wakers = {
+        // The `event_count_unlocked` mutant build counts after releasing the lock, to
+        // check that a test notices. (What mutants are for: see `ord` in local-rcu, and
+        // mutants.sh.)
+        let count_late = cfg!(local_rcu_mutant = "event_count_unlocked");
+        let count = || self.notified.fetch_add(1, Ordering::SeqCst);
+
+        let wakers = {
             let mut list = self.lock();
-            self.notified.fetch_add(1, Ordering::SeqCst);
-            if list.is_empty() {
-                // (the list stays where it is, with its allocation)
-                return;
+            if !count_late {
+                count();
             }
-            std::mem::take(&mut *list)
+            // (an empty list stays where it is, with its allocation)
+            (!list.is_empty()).then(|| std::mem::take(&mut *list))
         };
+        if count_late {
+            count();
+        }
+        let Some(mut wakers) = wakers else { return };
         // Not with the lock held: a waker is free to poll its task right away, and that
         // task to listen again.
         for waker in wakers.drain() {
@@ -95,9 +104,13 @@ impl Future for Listener<'_> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        // The `event_check_unlocked` mutant build looks before taking the lock, to check
+        // that a test notices. (What mutants are for: see `ord` in local-rcu, and
+        // mutants.sh.)
+        let before = cfg!(local_rcu_mutant = "event_check_unlocked").then(|| self.is_notified());
         let mut list = self.event.lock();
         // with the lock held: `notify()` either changed this already, or finds the waker
-        if self.is_notified() {
+        if before.unwrap_or_else(|| self.is_notified()) {
             return Poll::Ready(());
         }
         // dropped once the lock is released: dropping a waker runs code that is not ours
