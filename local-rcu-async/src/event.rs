@@ -56,11 +56,12 @@ impl Event {
         let mut wakers = {
             let mut list = self.lock();
             self.notified.fetch_add(1, Ordering::SeqCst);
+            if list.is_empty() {
+                // (the list stays where it is, with its allocation)
+                return;
+            }
             std::mem::take(&mut *list)
         };
-        if wakers.is_empty() {
-            return;
-        }
         // Not with the lock held: a waker is free to poll its task right away, and that
         // task to listen again.
         for waker in wakers.drain() {
@@ -244,6 +245,11 @@ mod tests {
             assert!(listener.as_mut().poll(&mut cx).is_pending());
             event.notify();
         }
-        assert_ne!(event.lock().capacity(), 0);
+        let capacity = event.lock().capacity();
+        assert_ne!(capacity, 0);
+
+        // also when there is nobody to wake
+        event.notify();
+        assert_eq!(event.lock().capacity(), capacity);
     }
 }
