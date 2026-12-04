@@ -382,8 +382,10 @@ dependencies = [
  "criterion",
  "event-listener",
  "local-rcu",
+ "loom",
  "pollster",
  "postage",
+ "slab",
  "tokio",
 ]
 
