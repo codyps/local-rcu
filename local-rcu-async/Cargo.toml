@@ -33,7 +33,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 [dev-dependencies]
 # a minimal executor for tests and doctests; the crate itself is
 # runtime-agnostic
-pollster = "0.4"
+pollster = "1.0"
 # benchmark opponents
 event-listener = "5.4.2"
 tokio = { version = "1", default-features = false, features = ["sync"] }
