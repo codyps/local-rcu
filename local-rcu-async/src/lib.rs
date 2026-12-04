@@ -151,11 +151,20 @@ impl Shared {
         Ok(changed)
     }
 
-    /// Wake the receivers waiting in [`Receiver::changed()`], after a
-    /// change to `state`.
-    fn notify(&self) {
+    /// Change `state`, then wake the receivers waiting in
+    /// [`Receiver::changed()`].
+    fn change(&self, change: impl FnOnce(&AtomicUsize)) {
+        // The `waiters_load_before_state` mutant build looks for waiters
+        // first, to check that a test notices. (What mutants are for: see
+        // `ord` in local-rcu, and mutants.sh.)
+        let early = cfg!(local_rcu_mutant = "waiters_load_before_state");
+        let load = || self.waiters.load(Ordering::SeqCst);
+
+        let before = if early { load() } else { 0 };
+        change(&self.state);
         // see `Shared::waiters`
-        if self.waiters.load(Ordering::SeqCst) != 0 {
+        let waiters = if early { before } else { load() };
+        if waiters != 0 {
             self.changed.notify();
         }
     }
@@ -276,8 +285,9 @@ impl<T> Sender<T> {
     fn notify(&self) {
         // after the write: everyone woken up reads the new value (or a
         // newer one)
-        self.shared.state.fetch_add(VERSION_STEP, Ordering::SeqCst);
-        self.shared.notify();
+        self.shared.change(|state| {
+            state.fetch_add(VERSION_STEP, Ordering::SeqCst);
+        });
     }
 
     /// Read the latest value sent.
@@ -303,8 +313,9 @@ impl<T> Sender<T> {
 
 impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
-        self.shared.state.fetch_or(CLOSED, Ordering::SeqCst);
-        self.shared.notify();
+        self.shared.change(|state| {
+            state.fetch_or(CLOSED, Ordering::SeqCst);
+        });
     }
 }
 
@@ -387,17 +398,27 @@ impl<T> Receiver<T> {
         if shared.take_change(&mut self.seen)? {
             return Ok(());
         }
+        // Two mutant builds do a step of what follows too late, to check that
+        // a test notices: `waiter_counted_late` and `listen_after_check`.
+        // (What mutants are for: see `ord` in local-rcu, and mutants.sh.)
+        let count_late = cfg!(local_rcu_mutant = "waiter_counted_late");
+        let listen_late = cfg!(local_rcu_mutant = "listen_after_check");
+
         // Tell the sender that someone waits, or it does not notify at all
         // (see `Shared::waiters`). Counted until this returns or the future
         // is dropped.
-        let _waiting = Waiting::new(shared);
+        let _waiting = (!count_late).then(|| Waiting::new(shared));
         loop {
             // Register interest _before_ checking again: a notification
             // sent before the listener exists would be lost.
-            let listener = shared.changed.listen();
+            let listener = (!listen_late).then(|| shared.changed.listen());
             if shared.take_change(&mut self.seen)? {
                 return Ok(());
             }
+            // (another guard, next to the one above: only one of the two is
+            // ever `Some`)
+            let _waiting_late = count_late.then(|| Waiting::new(shared));
+            let listener = listener.unwrap_or_else(|| shared.changed.listen());
             listener.await;
             // Usually woken for a change: look before listening again,
             // which costs much more than this check.

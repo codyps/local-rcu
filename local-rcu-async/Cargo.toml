@@ -24,7 +24,11 @@ loom = { version = "0.7.1", features = ["futures"] }
 event-listener = { version = "5.4", features = ["loom"] }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(loom)',
+    # one step done too late each, see ../mutants.sh
+    'cfg(local_rcu_mutant, values("waiter_counted_late", "waiters_load_before_state", "listen_after_check", "event_check_unlocked", "event_count_unlocked"))',
+] }
 
 [dev-dependencies]
 # a minimal executor for tests and doctests; the crate itself is
