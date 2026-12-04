@@ -189,7 +189,7 @@ jobs:
           RUSTFLAGS: --cfg loom --cfg local_rcu_loom_consume
           # as in the loom job
           LOOM_WORKERS: 2
-        run: cargo llvm-cov --no-report --release --test loom
+        run: cargo llvm-cov --no-report --release -p local-rcu -p local-rcu-async --test loom
       # `report` takes no `--workspace`, and by itself reports on the root package only:
       # name every package of the workspace
       - name: Report

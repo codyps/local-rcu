@@ -4,8 +4,8 @@
 //! [`local-rcu`] stores a value that is cheap to read and never blocks the
 //! writer, but has no way to wait for the value to change. This crate
 //! packages the recipe from the `local-rcu` README (and its
-//! `examples/watch.rs`): pair the slot with an [`event-listener`] event, and
-//! signal it after every write.
+//! `examples/watch.rs`): pair the slot with an event, and signal it after
+//! every write.
 //!
 //! * [`Sender::send()`] publishes a new value and wakes every waiting
 //!   [`Receiver`].
@@ -68,16 +68,25 @@
 //! and `postage::watch` (run it with `cargo bench -p local-rcu-async`).
 //!
 //! [`local-rcu`]: https://crates.io/crates/local-rcu
-//! [`event-listener`]: https://crates.io/crates/event-listener
 //! [`tokio::sync::watch`]: https://docs.rs/tokio/latest/tokio/sync/watch/index.html
 
 #![warn(missing_docs)]
 
-use event_listener::Event;
+mod event;
+
+use event::Event;
 use local_rcu::{ReadGuard, Reader, Writer};
+#[cfg(loom)]
+use loom::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+#[cfg(not(loom))]
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 
 /// Set in [`Shared::state`] once the [`Sender`] is dropped.
 const CLOSED: usize = 1;
@@ -99,15 +108,15 @@ struct Shared {
     /// How many [`Receiver::changed()`] calls are waiting (or about to
     /// wait) on `changed`.
     ///
-    /// Lets the sender skip `changed` altogether while nobody waits:
-    /// notifying an [`Event`] without listeners costs about as much as the
-    /// rest of a `send()`.
+    /// Lets the sender skip `changed` altogether while nobody waits, which
+    /// leaves a `send()` that nobody waits for without a lock to take.
     ///
     /// A receiver raises this *before* it registers its listener and loads
     /// `state`; the sender changes `state` and *then* loads this. All of
     /// these are `SeqCst`, so either the sender sees the count raised (and
     /// notifies, as it would without the count), or the receiver's load of
-    /// `state` comes after the sender's change and sees it.
+    /// `state` comes after the sender's change and sees it. `tests/loom.rs`
+    /// model checks this.
     waiters: AtomicUsize,
     /// Notified on every change to `state`, if `waiters` is not 0.
     changed: Event,
@@ -147,7 +156,7 @@ impl Shared {
     fn notify(&self) {
         // see `Shared::waiters`
         if self.waiters.load(Ordering::SeqCst) != 0 {
-            self.changed.notify(usize::MAX);
+            self.changed.notify();
         }
     }
 }
@@ -453,7 +462,8 @@ impl fmt::Display for RecvError {
 
 impl std::error::Error for RecvError {}
 
-#[cfg(test)]
+// (not under loom: its atomics only work inside a model, see `tests/loom.rs`)
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
     use std::future::Future;

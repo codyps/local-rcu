@@ -11,13 +11,27 @@ publish = false
 
 [dependencies]
 local-rcu = { path = "..", version = "1.2.0" }
-event-listener = "5.4.2"
+slab = "0.4.9"
+
+# The loom tests (`../loom.sh`) build with `--cfg loom`: the atomics and the
+# mutex in here are then loom's.
+[target.'cfg(loom)'.dependencies]
+loom = { version = "0.7.1", features = ["futures"] }
+
+# as in ../Cargo.toml: event-listener (a benchmark opponent) only builds with
+# `--cfg loom` if its `loom` feature is on
+[target.'cfg(loom)'.dev-dependencies]
+event-listener = { version = "5.4", features = ["loom"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 
 [dev-dependencies]
 # a minimal executor for tests and doctests; the crate itself is
 # runtime-agnostic
 pollster = "0.4"
 # benchmark opponents
+event-listener = "5.4.2"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 arc-swap = "1"
 criterion = "0.8"
