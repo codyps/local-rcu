@@ -413,7 +413,9 @@ impl<T> Receiver<T> {
             if shared.take_change(&mut self.seen)? {
                 return Ok(());
             }
-            let _waiting = count_late.then(|| Waiting::new(shared));
+            // (another guard, next to the one above: only one of the two is
+            // ever `Some`)
+            let _waiting_late = count_late.then(|| Waiting::new(shared));
             let listener = listener.unwrap_or_else(|| shared.changed.listen());
             listener.await;
             // Usually woken for a change: look before listening again,
