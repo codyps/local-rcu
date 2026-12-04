@@ -57,19 +57,19 @@ impl Event {
         // check that a test notices. (What mutants are for: see `ord` in local-rcu, and
         // mutants.sh.)
         let count_late = cfg!(local_rcu_mutant = "event_count_unlocked");
-        let count = || self.notified.fetch_add(1, Ordering::SeqCst);
+        let count = |now: bool| {
+            if now {
+                self.notified.fetch_add(1, Ordering::SeqCst);
+            }
+        };
 
         let wakers = {
             let mut list = self.lock();
-            if !count_late {
-                count();
-            }
+            count(!count_late);
             // (an empty list stays where it is, with its allocation)
             (!list.is_empty()).then(|| std::mem::take(&mut *list))
         };
-        if count_late {
-            count();
-        }
+        count(count_late);
         let Some(mut wakers) = wakers else { return };
         // Not with the lock held: a waker is free to poll its task right away, and that
         // task to listen again.

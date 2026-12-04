@@ -157,11 +157,13 @@ impl Shared {
         // The `waiters_load_before_state` mutant build looks for waiters
         // first, to check that a test notices. (What mutants are for: see
         // `ord` in local-rcu, and mutants.sh.)
-        let before = cfg!(local_rcu_mutant = "waiters_load_before_state")
-            .then(|| self.waiters.load(Ordering::SeqCst));
+        let early = cfg!(local_rcu_mutant = "waiters_load_before_state");
+        let load = || self.waiters.load(Ordering::SeqCst);
+
+        let before = if early { load() } else { 0 };
         change(&self.state);
         // see `Shared::waiters`
-        let waiters = before.unwrap_or_else(|| self.waiters.load(Ordering::SeqCst));
+        let waiters = if early { before } else { load() };
         if waiters != 0 {
             self.changed.notify();
         }
