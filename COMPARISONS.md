@@ -4,7 +4,7 @@ How `local-rcu` compares to alternative crates.
 
 Everything here was collected by reading the published source and docs of the
 crate version listed in the [last table](#implementation-validation--maturity)
-(as of 2026-11-11). Corrections are welcome.
+(as of 2026-11-11; versions rechecked 2026-12-15). Corrections are welcome.
 
 ## At a glance
 
@@ -17,14 +17,14 @@ the cell yourself).
 
 | Crate | Topology | Read path | A read hands out | Writer blocked by readers | Readers blocked by writer | Async updates |
 |---|---|---|---|---|---|---|
-| `local-rcu` | SPMC | per-reader epoch store + `SeqCst` fence + pointer load; no refcount, no CAS, no writes to shared cachelines | borrow (`ReadGuard`) | no (opt-in via `sync()`) | no | no — pair `event-listener` (README recipe) |
+| `local-rcu` | SPMC | per-reader epoch store + `SeqCst` fence + pointer load; no refcount, no CAS, no writes to shared cachelines | borrow (`ReadGuard`) | no (opt-in via `sync()`) | no | no — pair `event-listener` (README recipe), or `local-rcu-async` (in this repository, not released yet) |
 | `RwLock<Arc<T>>` / `Arc<RwLock<T>>` (std) | MPMC | lock acquire (a write to a shared cacheline), optionally + `Arc` clone | lock guard, or owned `Arc` | yes, while a read guard is held | yes, while the write guard is held | no (`tokio::sync::RwLock`: yes) |
 | `std::sync::mpsc::channel` | MPSC | queue `recv` | owned `T` (each value is delivered once) | — | — | no |
 | `tokio::sync::watch` | MPMC (`Sender` is `Clone`) | `RwLock` read lock | borrow (`Ref`, holds the read lock) | yes, while a `Ref` is held | yes (briefly, during `send`) | yes (`changed()`) |
 | `tokio::sync::broadcast` | MPMC | tail mutex + slot lock + clone | owned clone of `T` | no (slow receivers get `Lagged` instead) | briefly (internal locks) | yes |
 | `triple_buffer` | SPSC | wait-free: one atomic swap when an update is pending, otherwise a load | borrow (`&T`; `&mut T` also available) | no | no | no |
 | `left-right` | SPMC | per-reader epoch `fetch_add` on enter and leave + `SeqCst` fence + pointer load | borrow (`ReadGuard`) | yes — `publish()` waits for every reader to leave the old copy | no | no |
-| `swmr-cell` | SPMC | per-reader version store + barrier (fence, or a "light" barrier in read-preferred mode) + pointer load | borrow (`PinGuard`) | no | no | no |
+| `swmr-cell` | SPMC | per-reader version store + barrier (a fence, or with the `Accelerated` backend only a compiler fence) + pointer load | borrow (`PinGuard`) | no | no | no |
 | `read-copy-update` | SPMC | pointer load + per-reader epoch store; nested reads on one `Reader` are just a counter bump | borrow (`Guard`) | no | no | no |
 | `arc-swap` | MPMC | `load()`: thread-local debt slot (hazard-pointer like), no refcount unless the slots run out. `load_full()`: adds a refcount increment | `Guard` (Arc-like), or owned `Arc` | no (lock-free; `swap` pays off outstanding debts) | no (wait-free) | no |
 | `hazarc` | MPMC | wait-free: thread-local hazard slot + pointer load; refcount only on the fallback path | `ArcBorrow`, or owned `Arc` | no (wait-free `swap` if the thread count is bounded) | no | no |
@@ -94,21 +94,21 @@ configuration or ships tests for them.
 
 | Crate | Version | Internal locking | `no_std` | `loom` | `miri` | Notes |
 |---|---|---|---|---|---|---|
-| `local-rcu` | 1.0.8 | `Mutex` on the epoch list — publish + reader creation only | ✗ | ✓ | ✓ | baseline; README documents the soundness argument |
+| `local-rcu` | 1.2.1 | `Mutex` on the epoch list — publish + reader creation only | ✗ | ✓ | ✓ | baseline; README documents the soundness argument |
 | `RwLock<Arc<T>>` / `Arc<RwLock<T>>` (std) | — | the lock itself | ✗ | — | — | the usual starting point |
 | `std::sync::mpsc::channel` | — | std internals | ✗ | — | — | queue semantics, not a slot |
 | `tokio::sync::watch` | 1.54 | `RwLock` around the value | ✗ | ✓ | ✓ | latest-value channel |
 | `tokio::sync::broadcast` | 1.54 | `Mutex` on the tail + one per slot | ✗ | ✓ | ✓ | bounded history; values cloned |
 | `triple_buffer` | 9.0.1 | none (atomics only) | ✓ (`alloc`) | ✗ | ✓ | exactly one consumer |
 | `left-right` | 0.11.8 | `Mutex` on the epoch slab — publish + reader creation | ✗ | ✓ | ✓ | also ASan/LSan; requires implementing `Absorb` |
-| `swmr-cell` | 0.3.1 | `Mutex` on the reader list — reader creation + collection | ✓ (`alloc` + `spin`) | ✓ | ~ | closest in design to `local-rcu`; young and little used |
+| `swmr-cell` | 0.4.1 | `Mutex` on the reader list — reader creation + collection | ✓ (`alloc` + `spin`) | ✓ | ~ | closest in design to `local-rcu`; young and little used |
 | `read-copy-update` | 0.1.0 | `Mutex` on the reader list and on the reclaim queue | ✗ | ✓ | ✗ | single 2024 release |
 | `arc-swap` | 1.9.5 | none (lock-free) | ~ (nightly, `experimental-thread-local`) | ✗ | ✓ | also TSan; 1.9.0 promoted several orderings to `SeqCst` after a flaw in the original proof |
 | `hazarc` | 0.2.0 | none | ✓ (custom domains) | ✗ | ✓ (many seeds) | inspired by `arc-swap`; has a `Cache` for repeated loads too |
 | `aarc` | 0.4.0 | none | ✗ | ✗ | ~ | built on `fast-smr` |
 | `arcshift` | 0.4.10 | none (lock-free) | ✓ | ✓ | ✓ | also `shuttle`; best when updates are rare |
 | `arcu` | 0.1.3 | atomics; `RwLock` on the global counter registry (an `RwLock` based variant also exists) | ~ (`std` feature is optional) | ✗ | ✓ (many seeds) | from scryer-prolog |
-| `rcu_cell` | 1.2.4 | none — CAS/spin on a tagged pointer shared by readers and writers | ✓ | ✗ | ~ | 64-bit only; hands out std `Arc` |
+| `rcu_cell` | 1.3.4 | none — CAS/spin on a tagged pointer shared by readers and writers | ✓ | ✗ | ~ | 64-bit only; hands out std `Arc` |
 | `rcu_128` | 0.2.3 | `parking_lot::RwLock` to serialise `update`; writers spin on readers | ✗ | ✗ | ~ | needs 128-bit atomics |
 | `rcurs` | 0.2.0 | none | ✓ | ✗ | ✗ | nothing protects the window between loading the pointer and incrementing its refcount, so a concurrent `update` can free the value first (reproduced: segfaults under a `get()`/`update()` stress test) |
 | `rcu-clean` | 0.1.8 | `graceful`: `Mutex`. Others: none (custom singly linked list) | ✗ | ✗ | ✗ | 4 variants; last release 2023 |
@@ -121,7 +121,7 @@ configuration or ships tests for them.
 | `crossbeam-epoch` | 0.9.21 | none (lock-free) | ✓ (`alloc`) | ✓ | ✓ | by far the most widely used |
 | `ebr` | 0.2.13 | `Mutex` for maintenance of orphaned bags | ✗ | ✗ | ✗ | low cacheline ping-pong; last release 2024 |
 | `seize` | 0.5.1 | `Mutex` for thread registration, not on the read path | ✗ | ✗ | ✓ | Hyaline; used by `papaya` |
-| `sdd` | 4.8.11 | none (lock-free) | ✗ | ✓ | ✓ | used by `scc` |
+| `sdd` | 4.10.5 | none (lock-free) | ✗ | ✓ | ✓ | used by `scc` |
 | `haphazard` | 0.1.8 | none | ✓ | ✓ | ✓ | port of folly's implementation; last release 2023 |
 | `kovan` | 0.2.6 | none on the read path | ~ (documented; `std` is a default feature) | ✗ | ✓ | also `shuttle`; young, released very frequently |
 | `urcu` | 0.0.4 | liburcu | ✗ | — | — | FFI to liburcu (`memb`); LGPL |
@@ -168,9 +168,10 @@ Compared to `local-rcu` ...:
   value replaced in the meantime, and an idle reader holds back nothing
   (both measured). Old values are dropped by the writer, not returned, and
   the most recently replaced value is always kept (for `previous()`).
-  Collection runs automatically after a threshold of stores. Has a
-  "read-preferred" mode that moves the barrier cost from readers to the
-  writer, and supports `no_std`.
+  Collection runs automatically after a threshold of stores. Has an
+  `Accelerated` backend (`membarrier` on Linux, `FlushProcessWriteBuffers`
+  on Windows; "read-preferred" mode before 0.4) that moves the barrier cost
+  from readers to the writer, and supports `no_std`.
 - [`read-copy-update`](https://crates.io/crates/read-copy-update): Also single
   writer with per-reader epochs. Readers only store their epoch when they
   read, so a reader that goes idle keeps pinning the value it last read (and
