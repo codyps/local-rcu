@@ -5,7 +5,7 @@
  "hardware": {
   "cores": "4",
   "cpu_model": "Neoverse-N2",
-  "uname": "Linux runnervmhf5zu 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux"
+  "uname": "Linux runnervm0bzw9 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux"
  },
  "results": [
   {
@@ -186,22 +186,22 @@
   {
    "name": "isolated/ns per write/write(), 1 guard held throughout (2000 values held back)",
    "unit": "ns",
-   "value": 2097.18
+   "value": 1911.2
   },
   {
    "name": "isolated/ns per write/write(), 2 guards held throughout (2000 values held back)",
    "unit": "ns",
-   "value": 2271.08
+   "value": 2247.21
   },
   {
    "name": "isolated/ns per write/write(), 6 guards held throughout (2000 values held back)",
    "unit": "ns",
-   "value": 7278.67
+   "value": 7194.42
   },
   {
    "name": "isolated/ns per write/write(), no readers",
    "unit": "ns",
-   "value": 58.36
+   "value": 58.1
   },
   {
    "name": "isolated/ns per write/write_sync_into(), no readers",
@@ -211,12 +211,12 @@
   {
    "name": "isolated/ns per write/write_sync_into() reusing boxes, no readers",
    "unit": "ns",
-   "value": 24.93
+   "value": 24.92
   },
   {
    "name": "isolated/ns per write/write_nosync() + try_sync() every 128, no readers",
    "unit": "ns",
-   "value": 27.66
+   "value": 27.65
   },
   {
    "name": "isolated/ns per read/R=1 plain, no writer",
@@ -231,92 +231,92 @@
   {
    "name": "isolated/ns per write/write(), R=1 plain readers",
    "unit": "ns",
-   "value": 170.47
+   "value": 185.02
   },
   {
    "name": "isolated/ns per read/R=1 plain, writer: write(), one per 1000 ns",
    "unit": "ns",
-   "value": 7.68
+   "value": 7.12
   },
   {
    "name": "isolated/ns per write/write(), R=1 cached readers",
    "unit": "ns",
-   "value": 189.93
+   "value": 173.85
   },
   {
    "name": "isolated/ns per read/R=1 cached, writer: write(), one per 1000 ns",
    "unit": "ns",
-   "value": 0.57
+   "value": 0.54
   },
   {
    "name": "isolated/ns per write/write_sync_into(), R=1 plain readers",
    "unit": "ns",
-   "value": 211.72
+   "value": 134.27
   },
   {
    "name": "isolated/ns per write/write_sync_into() reusing boxes, R=1 plain readers",
    "unit": "ns",
-   "value": 147.11
+   "value": 130.77
   },
   {
    "name": "isolated/ns per write/write_nosync() + try_sync() every 128, R=1 plain readers",
    "unit": "ns",
-   "value": 75.97
+   "value": 67.56
   },
   {
    "name": "isolated/ns per read/R=1 plain, writer: write_nosync() + try_sync() every 128, one per 1000 ns",
    "unit": "ns",
-   "value": 6.98
+   "value": 6.7
   },
   {
    "name": "isolated/ns per read/R=3 plain, no writer",
    "unit": "ns",
-   "value": 5.92
+   "value": 5.91
   },
   {
    "name": "isolated/ns per read/R=3 cached, no writer",
    "unit": "ns",
-   "value": 0.46
+   "value": 0.45
   },
   {
    "name": "isolated/ns per write/write(), R=3 plain readers",
    "unit": "ns",
-   "value": 221.36
+   "value": 226.58
   },
   {
    "name": "isolated/ns per read/R=3 plain, writer: write(), one per 1000 ns",
    "unit": "ns",
-   "value": 7.95
+   "value": 7.29
   },
   {
    "name": "isolated/ns per write/write(), R=3 cached readers",
    "unit": "ns",
-   "value": 260.85
+   "value": 219.78
   },
   {
    "name": "isolated/ns per read/R=3 cached, writer: write(), one per 1000 ns",
    "unit": "ns",
-   "value": 0.58
+   "value": 0.57
   },
   {
    "name": "isolated/ns per write/write_sync_into(), R=3 plain readers",
    "unit": "ns",
-   "value": 250.76
+   "value": 212.48
   },
   {
    "name": "isolated/ns per write/write_sync_into() reusing boxes, R=3 plain readers",
    "unit": "ns",
-   "value": 261.51
+   "value": 210.31
   },
   {
    "name": "isolated/ns per write/write_nosync() + try_sync() every 128, R=3 plain readers",
    "unit": "ns",
-   "value": 112.21
+   "value": 97.52
   },
   {
    "name": "isolated/ns per read/R=3 plain, writer: write_nosync() + try_sync() every 128, one per 1000 ns",
    "unit": "ns",
-   "value": 7.18
+   "value": 6.99
   }
  ],
  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)"
