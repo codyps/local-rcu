@@ -4,7 +4,7 @@
  "date": "2026-12-15T23:15:17-05:00",
  "hardware": {
   "cores": "4",
-  "cpu_model": "Neoverse-N2",
+  "cpu_model": "Neoverse-V3",
   "uname": "Linux runnervm0bzw9 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux"
  },
  "results": [
@@ -101,67 +101,67 @@
   {
    "name": "isolated/instructions/write(), no readers",
    "unit": "instr",
-   "value": 640.0
+   "value": 643.0
   },
   {
    "name": "isolated/instructions/write(), 1 idle reader",
    "unit": "instr",
-   "value": 652.0
+   "value": 655.0
   },
   {
    "name": "isolated/instructions/write(), 6 idle readers",
    "unit": "instr",
-   "value": 712.0
+   "value": 715.0
   },
   {
    "name": "isolated/instructions/write(), 1 reader reads after each write",
    "unit": "instr",
-   "value": 672.0
+   "value": 675.0
   },
   {
    "name": "isolated/instructions/write(), 1 guard held across each write",
    "unit": "instr",
-   "value": 893.0
+   "value": 896.0
   },
   {
    "name": "isolated/instructions/write(), 6 guards held across each write",
    "unit": "instr",
-   "value": 1218.0
+   "value": 1221.0
   },
   {
    "name": "isolated/instructions/write(), 1 guard held throughout",
    "unit": "instr",
-   "value": 202583.6
+   "value": 202586.7
   },
   {
    "name": "isolated/instructions/write(), 1 idle pinned CachedReader",
    "unit": "instr",
-   "value": 841.0
+   "value": 844.0
   },
   {
    "name": "isolated/instructions/write(), 1 CachedReader reads after each write",
    "unit": "instr",
-   "value": 1080.0
+   "value": 1083.0
   },
   {
    "name": "isolated/instructions/write_sync_into(), no readers",
    "unit": "instr",
-   "value": 378.0
+   "value": 381.0
   },
   {
    "name": "isolated/instructions/write_sync_into(), 1 reader reads after each write",
    "unit": "instr",
-   "value": 418.0
+   "value": 421.0
   },
   {
    "name": "isolated/instructions/write_sync_into() reusing boxes, no readers",
    "unit": "instr",
-   "value": 193.0
+   "value": 196.0
   },
   {
    "name": "isolated/instructions/write_sync_into() reusing boxes, 1 reader reads after each write",
    "unit": "instr",
-   "value": 239.0
+   "value": 242.0
   },
   {
    "name": "isolated/instructions/write_nosync() + try_sync() every 128, 1 idle reader",
@@ -186,138 +186,138 @@
   {
    "name": "isolated/ns per write/write(), 1 guard held throughout (2000 values held back)",
    "unit": "ns",
-   "value": 1911.2
+   "value": 1646.02
   },
   {
    "name": "isolated/ns per write/write(), 2 guards held throughout (2000 values held back)",
    "unit": "ns",
-   "value": 2247.21
+   "value": 1959.97
   },
   {
    "name": "isolated/ns per write/write(), 6 guards held throughout (2000 values held back)",
    "unit": "ns",
-   "value": 7194.42
+   "value": 4734.18
   },
   {
    "name": "isolated/ns per write/write(), no readers",
    "unit": "ns",
-   "value": 58.1
+   "value": 51.37
   },
   {
    "name": "isolated/ns per write/write_sync_into(), no readers",
    "unit": "ns",
-   "value": 32.07
+   "value": 33.52
   },
   {
    "name": "isolated/ns per write/write_sync_into() reusing boxes, no readers",
    "unit": "ns",
-   "value": 24.92
+   "value": 26.66
   },
   {
    "name": "isolated/ns per write/write_nosync() + try_sync() every 128, no readers",
    "unit": "ns",
-   "value": 27.65
+   "value": 26.48
   },
   {
    "name": "isolated/ns per read/R=1 plain, no writer",
    "unit": "ns",
-   "value": 5.91
+   "value": 6.42
   },
   {
    "name": "isolated/ns per read/R=1 cached, no writer",
    "unit": "ns",
-   "value": 0.45
+   "value": 0.48
   },
   {
    "name": "isolated/ns per write/write(), R=1 plain readers",
    "unit": "ns",
-   "value": 185.02
+   "value": 136.44
   },
   {
    "name": "isolated/ns per read/R=1 plain, writer: write(), one per 1000 ns",
    "unit": "ns",
-   "value": 7.12
+   "value": 8.07
   },
   {
    "name": "isolated/ns per write/write(), R=1 cached readers",
    "unit": "ns",
-   "value": 173.85
+   "value": 178.29
   },
   {
    "name": "isolated/ns per read/R=1 cached, writer: write(), one per 1000 ns",
    "unit": "ns",
-   "value": 0.54
+   "value": 0.47
   },
   {
    "name": "isolated/ns per write/write_sync_into(), R=1 plain readers",
    "unit": "ns",
-   "value": 134.27
+   "value": 119.5
   },
   {
    "name": "isolated/ns per write/write_sync_into() reusing boxes, R=1 plain readers",
    "unit": "ns",
-   "value": 130.77
+   "value": 123.45
   },
   {
    "name": "isolated/ns per write/write_nosync() + try_sync() every 128, R=1 plain readers",
    "unit": "ns",
-   "value": 67.56
+   "value": 49.51
   },
   {
    "name": "isolated/ns per read/R=1 plain, writer: write_nosync() + try_sync() every 128, one per 1000 ns",
    "unit": "ns",
-   "value": 6.7
+   "value": 7.42
   },
   {
    "name": "isolated/ns per read/R=3 plain, no writer",
    "unit": "ns",
-   "value": 5.91
+   "value": 6.42
   },
   {
    "name": "isolated/ns per read/R=3 cached, no writer",
    "unit": "ns",
-   "value": 0.45
+   "value": 0.43
   },
   {
    "name": "isolated/ns per write/write(), R=3 plain readers",
    "unit": "ns",
-   "value": 226.58
+   "value": 228.36
   },
   {
    "name": "isolated/ns per read/R=3 plain, writer: write(), one per 1000 ns",
    "unit": "ns",
-   "value": 7.29
+   "value": 7.99
   },
   {
    "name": "isolated/ns per write/write(), R=3 cached readers",
    "unit": "ns",
-   "value": 219.78
+   "value": 206.73
   },
   {
    "name": "isolated/ns per read/R=3 cached, writer: write(), one per 1000 ns",
    "unit": "ns",
-   "value": 0.57
+   "value": 0.46
   },
   {
    "name": "isolated/ns per write/write_sync_into(), R=3 plain readers",
    "unit": "ns",
-   "value": 212.48
+   "value": 213.95
   },
   {
    "name": "isolated/ns per write/write_sync_into() reusing boxes, R=3 plain readers",
    "unit": "ns",
-   "value": 210.31
+   "value": 215.17
   },
   {
    "name": "isolated/ns per write/write_nosync() + try_sync() every 128, R=3 plain readers",
    "unit": "ns",
-   "value": 97.52
+   "value": 58.92
   },
   {
    "name": "isolated/ns per read/R=3 plain, writer: write_nosync() + try_sync() every 128, one per 1000 ns",
    "unit": "ns",
-   "value": 6.99
+   "value": 7.72
   }
  ],
- "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+ "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)"
 }
