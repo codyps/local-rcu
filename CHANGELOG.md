@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0](https://github.com/codyps/local-rcu/compare/v1.2.1...v1.3.0) - 2026-12-31
+
+### Added
+
+- add local-rcu-async, a tokio::sync::watch style channel ([#40](https://github.com/codyps/local-rcu/pull/40))
+
+### Other
+
+- bump trybuild from 1.0.126 to 1.0.128
+- bump actions/create-github-app-token from 3.4.0 to 3.5.0
+- bump tokio from 1.54.1 to 1.55.0
+- bump actions/upload-pages-artifact from 5.0.0 to 5.0.1
+- bump taiki-e/install-action from 2.90.16 to 2.91.6
+- bump pollster from 0.4.0 to 1.0.3
+- bump trybuild from 1.0.125 to 1.0.126
+- bump taiki-e/install-action from 2.90.12 to 2.90.16
+- bump MarcoIeni/release-plz-action from 0.5.148 to 0.5.149
+- bump dtolnay/rust-toolchain
+- *(comparisons)* bring the versions up to date, swmr-cell 0.4's backends
+- *(async)* mutants for the steps that keep a wake-up from being lost ([#44](https://github.com/codyps/local-rcu/pull/44))
+- *(async)* skip the notification while nobody waits, wake from our own waker list ([#43](https://github.com/codyps/local-rcu/pull/43))
+- report test coverage ([#41](https://github.com/codyps/local-rcu/pull/41))
+
 ## [1.2.1](https://github.com/codyps/local-rcu/compare/v1.2.0...v1.2.1) - 2026-12-01
 
 ### Other
